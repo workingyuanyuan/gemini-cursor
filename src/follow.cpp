@@ -1,0 +1,398 @@
+#include "follow.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace {
+constexpr double sitAfter=4, dozeAfter=12, sleepAfter=22;
+constexpr double doubleClickWindow=.38, wheelBurstWindow=.22;
+constexpr float pointerClearanceX=.48f, pointerClearanceY=.56f;
+
+float easing(float elapsed, float timeConstant) {
+    return 1.f - std::exp(-elapsed/timeConstant);
+}
+
+bool oneShot(Clip clip) {
+    switch (clip) {
+    case Clip::Wake: case Clip::Left: case Clip::Right: case Clip::Both:
+    case Clip::Scroll: case Clip::Meow: case Clip::Spin: case Clip::Tumble:
+        return true;
+    default:
+        return false;
+    }
+}
+
+float phaseAt(Clip clip, double age) {
+    const double phase=age/info(clip).seconds;
+    if (oneShot(clip) || clip==Clip::Sit || clip==Clip::Doze)
+        return static_cast<float>(std::min(phase, 1.0));
+    return static_cast<float>(std::fmod(phase, 1.0));
+}
+
+void clearPointer(float& x, float& y, float pointerX, float pointerY,
+                  float goalX, float goalY, Region range, float height) {
+    const float clearanceX=pointerClearanceX*height, clearanceY=pointerClearanceY*height;
+    if (std::abs(x-pointerX)>=clearanceX || std::abs(y-pointerY)>=clearanceY)
+        return;
+
+    // Keep the pointer visible while the companion is crossing from one side to the other.
+    // In a narrow work area, settle directly on the goal side when the other axis has no clearance.
+    if (range.top>pointerY-clearanceY && range.bottom<pointerY+clearanceY &&
+        std::abs(goalX-pointerX)>=clearanceX) {
+        x=std::clamp(pointerX+(goalX>pointerX ? clearanceX : -clearanceX), range.left, range.right);
+        return;
+    }
+    if (range.left>pointerX-clearanceX && range.right<pointerX+clearanceX &&
+        std::abs(goalY-pointerY)>=clearanceY) {
+        y=std::clamp(pointerY+(goalY>pointerY ? clearanceY : -clearanceY), range.top, range.bottom);
+        return;
+    }
+    float best=std::numeric_limits<float>::infinity(), bestX=x, bestY=y;
+    const auto consider=[&](float destination, float low, float high, float current,
+                            float pointer, float goal, bool horizontal) {
+        if (destination<low || destination>high)
+            return;
+        float distance=std::abs(destination-current);
+        if ((destination-pointer)*(goal-pointer)<0)
+            distance+=.08f*height;
+        if (distance<best) {
+            best=distance;
+            bestX=horizontal ? destination : x;
+            bestY=horizontal ? y : destination;
+        }
+    };
+    consider(pointerX-clearanceX, range.left, range.right, x, pointerX, goalX, true);
+    consider(pointerX+clearanceX, range.left, range.right, x, pointerX, goalX, true);
+    consider(pointerY-clearanceY, range.top, range.bottom, y, pointerY, goalY, false);
+    consider(pointerY+clearanceY, range.top, range.bottom, y, pointerY, goalY, false);
+    x=bestX;
+    y=bestY;
+}
+
+float aroundPointer(float current, float goal, float pointer, float clearance, float low, float high) {
+    const bool canGoLower=low<=pointer-clearance;
+    const bool canGoHigher=high>=pointer+clearance;
+    if (canGoLower && (!canGoHigher || current<pointer))
+        return std::max(low, pointer-clearance-2.f);
+    if (canGoHigher)
+        return std::min(high, pointer+clearance+2.f);
+    return goal;
+}
+}
+
+int Follow::Axis::choose(double now, float negativeRoom, float positiveRoom, float offset,
+                         float height, int preferred) {
+    const float currentRoom=side>0 ? positiveRoom : negativeRoom;
+    const float otherRoom=side>0 ? negativeRoom : positiveRoom;
+    if (currentRoom<offset-.05f*height && otherRoom>currentRoom+.18f*height) {
+        side=-side;
+        candidate=0;
+    } else if (preferred==-side && otherRoom>=offset+.05f*height) {
+        if (candidate!=preferred) {
+            candidate=preferred;
+            candidateAt=now;
+        } else if (now-candidateAt>=.12) {
+            side=preferred;
+            candidate=0;
+        }
+    } else {
+        candidate=0;
+    }
+    return side;
+}
+
+void Follow::queue(Clip clip, double now, float direction) {
+    if (clip==Clip::Scroll && pendingCount_>0 && pending_[pendingCount_-1].clip==Clip::Scroll) {
+        pending_[pendingCount_-1]={clip, now, direction};
+        return;
+    }
+    if (pendingCount_==pending_.size()) {
+        std::move(pending_.begin()+1, pending_.end(), pending_.begin());
+        --pendingCount_;
+    }
+    pending_[pendingCount_++]={clip, now, direction};
+}
+
+void Follow::discardLeft(double at) {
+    const auto end=pending_.begin()+pendingCount_;
+    pendingCount_=static_cast<std::size_t>(std::remove_if(pending_.begin(), end,
+        [at](const Gesture& gesture) { return gesture.clip==Clip::Left && gesture.at==at; })-pending_.begin());
+}
+
+Clip Follow::detectShake(double now, float elapsed, const Pointer& p, float height) {
+    const float dx=p.x-raw_.x, dy=p.y-raw_.y;
+    const bool moved=std::max(std::abs(dx), std::abs(dy))>=.014f*height;
+    if (shake_.axis==0 || now-shake_.lastMotionAt>.24) {
+        shake_={};
+        if (!moved)
+            return Clip::Idle;
+        const bool horizontal=std::abs(dx)>=std::abs(dy);
+        shake_.axis=horizontal ? 1 : 2;
+        shake_.direction=(horizontal ? dx : dy)>0 ? 1 : -1;
+        shake_.origin=horizontal ? raw_.x : raw_.y;
+        shake_.farthest=horizontal ? p.x : p.y;
+        shake_.beganAt=now-elapsed;
+        shake_.farthestAt=shake_.lastMotionAt=now;
+        return Clip::Idle;
+    }
+    if (moved)
+        shake_.lastMotionAt=now;
+
+    const float position=shake_.axis==1 ? p.x : p.y;
+    const float retreat=(shake_.farthest-position)*static_cast<float>(shake_.direction);
+    if (retreat<0) {
+        shake_.farthest=position;
+        shake_.farthestAt=now;
+    }
+    if (retreat<std::max(4.f, .10f*height))
+        return Clip::Idle;
+
+    const float extent=std::abs(shake_.farthest-shake_.origin);
+    const double strokeTime=shake_.farthestAt-shake_.beganAt;
+    if (extent<std::max(12.f, .20f*height) || strokeTime>.34 || now-shake_.firstTurnAt>.80) {
+        shake_.strokes=shake_.strongStrokes=0;
+    }
+    if (extent>=std::max(12.f, .20f*height) && strokeTime<=.34) {
+        if (shake_.strokes==0)
+            shake_.firstTurnAt=now;
+        ++shake_.strokes;
+        if (extent>=.80f*height && extent>=6.25f*height*strokeTime)
+            ++shake_.strongStrokes;
+    }
+
+    shake_.origin=shake_.farthest;
+    shake_.beganAt=shake_.farthestAt;
+    shake_.farthest=position;
+    shake_.farthestAt=now;
+    shake_.direction=-shake_.direction;
+    if (shake_.strokes<3)
+        return Clip::Idle;
+
+    const Clip gesture=shake_.strongStrokes>=2 ? Clip::Tumble : Clip::Spin;
+    shakeReadyAt_=now+info(gesture).seconds+.45;
+    shake_={};
+    return gesture;
+}
+
+void Follow::enter(Clip clip, double now, float direction) {
+    Pose& pose=companion_.pose;
+    pose.previous=pose.clip;
+    pose.previousPhase=phaseAt(pose.previous, now-clipAt_);
+    previousAt_=clipAt_;
+    clipAt_=now;
+    pose.clip=clip;
+    pose.phase=0;
+    pose.blend=0;
+    if (clip==Clip::Scroll)
+        pose.direction=direction;
+    companion_.entered=true;
+}
+
+Companion Follow::tick(double now, const Pointer& p, Region bounds, float height) {
+    height=std::max(1.f, height);
+    bounds.right=std::max(bounds.left, bounds.right);
+    bounds.bottom=std::max(bounds.top, bounds.bottom);
+    const bool first=!initialized_;
+    if (first) {
+        initialized_=true;
+        lastTick_=activeAt_=clipAt_=previousAt_=now;
+        movedAt_=now-1;
+        raw_=aim_={p.x, p.y};
+    }
+    const float elapsed=static_cast<float>(now-lastTick_);
+    const bool layoutChanged=height!=height_ || bounds.left!=bounds_.left || bounds.top!=bounds_.top ||
+                             bounds.right!=bounds_.right || bounds.bottom!=bounds_.bottom;
+    const float step=std::hypot(p.x-raw_.x, p.y-raw_.y);
+    const float shortSide=std::min(bounds.right-bounds.left, bounds.bottom-bounds.top);
+    const bool jumped=step>std::max(5.5f*height, .45f*shortSide) ||
+                      (elapsed>.35f && step>.75f*height);
+    const bool snap=first || layoutChanged || jumped;
+    const bool moved=std::hypot(p.x-aim_.x, p.y-aim_.y)>=std::max(2.f, .018f*height);
+    if (moved || snap)
+        aim_={p.x, p.y};
+    if (moved)
+        movedAt_=now;
+
+    const bool pressLeft=p.pressLeft || (p.left && !leftHeld_);
+    const bool pressRight=p.pressRight || (p.right && !rightHeld_);
+    const bool pressMiddle=p.pressMiddle || (p.middle && !middleHeld_);
+    const bool active=moved || pressLeft || pressRight || pressMiddle || p.left || p.right || p.middle ||
+                      p.wheel!=0 || p.busy;
+    if (active)
+        activeAt_=now;
+
+    if (snap) {
+        bounds_=bounds;
+        height_=height;
+        velocity_={};
+        horizontal_=vertical_={};
+        shake_={};
+        if (!first)
+            clickRecorded_=false;
+    } else if (elapsed>0) {
+        const float amount=easing(elapsed, .072f);
+        const float limit=14.f*height;
+        const bool tracking=now-movedAt_<=.10;
+        const float vx=tracking ? std::clamp((p.x-raw_.x)/elapsed, -limit, limit) : 0;
+        const float vy=tracking ? std::clamp((p.y-raw_.y)/elapsed, -limit, limit) : 0;
+        velocity_.x+=(vx-velocity_.x)*amount;
+        velocity_.y+=(vy-velocity_.y)*amount;
+    }
+
+    if (pressLeft) {
+        leftOrigin_={p.x, p.y};
+        leftDownAt_=now;
+        dragging_=false;
+        if (clickRecorded_ && now-lastClickAt_<=doubleClickWindow &&
+            std::hypot(p.x-lastClick_.x, p.y-lastClick_.y)<=std::max(5.f, .09f*height)) {
+            discardLeft(lastClickAt_);
+            queue(Clip::Meow, now);
+            clickRecorded_=false;
+        } else {
+            queue(Clip::Left, now);
+            lastClick_={p.x, p.y};
+            lastClickAt_=now;
+            clickRecorded_=true;
+        }
+    }
+    if (pressRight)
+        queue(Clip::Right, now);
+    if (pressMiddle)
+        queue(Clip::Both, now);
+    if (p.wheel!=0) {
+        const float direction=p.wheel>0 ? 1.f : -1.f;
+        if (!wheelRecorded_ || now-lastWheelAt_>wheelBurstWindow || direction!=wheelDirection_)
+            queue(Clip::Scroll, now, direction);
+        lastWheelAt_=now;
+        wheelDirection_=direction;
+        wheelRecorded_=true;
+    }
+
+    const bool dragStarted=p.left && !dragging_ &&
+        std::hypot(p.x-leftOrigin_.x, p.y-leftOrigin_.y)>=std::max(6.f, .085f*height);
+    if (dragStarted) {
+        dragging_=true;
+        clickRecorded_=false;
+        discardLeft(leftDownAt_);
+    }
+    if (!p.left)
+        dragging_=false;
+
+    if (snap || now<shakeReadyAt_ || p.busy || p.left || p.right || p.middle ||
+        pressLeft || pressRight || pressMiddle || p.wheel!=0) {
+        shake_={};
+    } else {
+        const Clip shake=detectShake(now, elapsed, p, height);
+        if (shake!=Clip::Idle)
+            queue(shake, now);
+    }
+    leftHeld_=p.left;
+    rightHeld_=p.right;
+    middleHeld_=p.middle;
+    raw_={p.x, p.y};
+    lastTick_=now;
+
+    const float speed=std::hypot(velocity_.x, velocity_.y);
+    if (speed>(gait_==Clip::Run ? 1.85f : 2.80f)*height)
+        gait_=Clip::Run;
+    else if (speed>(gait_==Clip::Idle ? .29f : .16f)*height)
+        gait_=Clip::Walk;
+    else
+        gait_=Clip::Idle;
+
+    Pose& pose=companion_.pose;
+    companion_.entered=false;
+    const double inactive=now-activeAt_;
+    const double age=now-clipAt_;
+    const bool doubleClick=pose.clip==Clip::Left && pendingCount_>0 && pending_[0].clip==Clip::Meow;
+    if (active && (pose.clip==Clip::Sleep || pose.clip==Clip::Doze)) {
+        enter(Clip::Wake, now);
+    } else if (!oneShot(pose.clip) || age>=info(pose.clip).seconds || doubleClick ||
+               (dragStarted && pose.clip==Clip::Left)) {
+        const auto end=pending_.begin()+pendingCount_;
+        pendingCount_=static_cast<std::size_t>(std::remove_if(pending_.begin(), end,
+            [now](const Gesture& gesture) { return now-gesture.at>2.65; })-pending_.begin());
+        if (pendingCount_>0) {
+            const Gesture next=pending_[0];
+            std::move(pending_.begin()+1, pending_.begin()+pendingCount_, pending_.begin());
+            --pendingCount_;
+            enter(next.clip, now, next.direction);
+        } else {
+            Clip next=gait_;
+            if (dragging_)
+                next=Clip::Drag;
+            else if (p.busy)
+                next=Clip::Wait;
+            else if (inactive>=sleepAfter)
+                next=Clip::Sleep;
+            else if (inactive>=dozeAfter)
+                next=Clip::Doze;
+            else if (inactive>=sitAfter)
+                next=Clip::Sit;
+            if (next!=pose.clip)
+                enter(next, now);
+        }
+    }
+
+    const double clipAge=now-clipAt_;
+    pose.phase=phaseAt(pose.clip, clipAge);
+    pose.previousPhase=phaseAt(pose.previous, now-previousAt_);
+    const float blend=std::clamp(static_cast<float>(clipAge)/(oneShot(pose.clip) ? .10f : .17f), 0.f, 1.f);
+    pose.blend=pose.clip==pose.previous && clipAt_==previousAt_ ? 1.f : blend*blend*(3.f-2.f*blend);
+
+    // The sideways roll and larger Paper silhouette extend beyond the upright
+    // figure. Leave room up front so entering a gesture never pops it inward.
+    const float insetX=std::min(.62f*height, .5f*(bounds.right-bounds.left));
+    const float insetY=std::min(.62f*height, .5f*(bounds.bottom-bounds.top));
+    const Region range{bounds.left+insetX, bounds.top+insetY,
+                       std::max(bounds.left+insetX, bounds.right-insetX),
+                       std::max(bounds.top+insetY, bounds.bottom-insetY)};
+    const float offsetX=.62f*height, offsetY=.62f*height;
+    const float speedX=std::abs(velocity_.x), speedY=std::abs(velocity_.y);
+    const int preferX=speedX>.85f*height && speedX>=.68f*speedY ? (velocity_.x>0 ? -1 : 1) : 0;
+    const int preferY=speedY>1.20f*height && speedY>=.90f*speedX ? (velocity_.y>0 ? -1 : 1) : 0;
+    const int sideX=horizontal_.choose(now, aim_.x-range.left, range.right-aim_.x, offsetX, height, preferX);
+    const int sideY=vertical_.choose(now, aim_.y-range.top, range.bottom-aim_.y, offsetY, height, preferY);
+    float goalX=std::clamp(aim_.x+(sideX>0 ? offsetX : -offsetX), range.left, range.right);
+    float goalY=std::clamp(aim_.y+(sideY>0 ? offsetY : -offsetY), range.top, range.bottom);
+    clearPointer(goalX, goalY, p.x, p.y, goalX, goalY, range, height);
+
+    // Use the other axis to get around the pointer when the final position only clears it on one axis.
+    const float clearX=pointerClearanceX*height, clearY=pointerClearanceY*height;
+    const float offsetFromPointerX=goalX-p.x, offsetFromPointerY=goalY-p.y;
+    if (!snap && std::abs(offsetFromPointerX)>=clearX && std::abs(offsetFromPointerY)<clearY &&
+        (companion_.x-p.x)*(offsetFromPointerX>0 ? 1.f : -1.f)<clearX) {
+        goalY=aroundPointer(companion_.y, goalY, p.y, clearY, range.top, range.bottom);
+    } else if (!snap && std::abs(offsetFromPointerY)>=clearY && std::abs(offsetFromPointerX)<clearX &&
+               (companion_.y-p.y)*(offsetFromPointerY>0 ? 1.f : -1.f)<clearY) {
+        goalX=aroundPointer(companion_.x, goalX, p.x, clearX, range.left, range.right);
+    }
+    const float distance=std::hypot(goalX-companion_.x, goalY-companion_.y);
+    const float follow=snap ? 1.f : easing(elapsed, distance>1.6f*height ? .060f : .12f);
+    companion_.x=std::clamp(companion_.x+(goalX-companion_.x)*follow, range.left, range.right);
+    companion_.y=std::clamp(companion_.y+(goalY-companion_.y)*follow, range.top, range.bottom);
+    clearPointer(companion_.x, companion_.y, p.x, p.y, goalX, goalY, range, height);
+
+    const float attention=pose.clip==Clip::Sleep ? .12f : pose.clip==Clip::Doze ? .45f : 1.f;
+    const float gx=attention*std::clamp((aim_.x-companion_.x)/(.75f*height), -1.f, 1.f);
+    const float gy=attention*std::clamp((aim_.y-companion_.y)/(.85f*height), -1.f, 1.f);
+    const float turn=snap ? 1.f : easing(elapsed, .11f);
+    pose.gazeX+=(gx-pose.gazeX)*turn;
+    pose.gazeY+=(gy-pose.gazeY)*turn;
+    pose.yaw+=(.58f*gx-pose.yaw)*turn;
+    pose.pitch+=(.23f*gy-pose.pitch)*turn;
+    pose.lean+=(std::clamp(velocity_.x/(4.4f*height), -1.f, 1.f)-pose.lean)*turn;
+
+    const bool catchingUp=std::hypot(goalX-companion_.x, goalY-companion_.y)>1.25f;
+    if (pose.blend<1 || oneShot(pose.clip) || pose.clip==Clip::Drag || pose.clip==Clip::Walk ||
+        pose.clip==Clip::Run || catchingUp || (inactive<.35 && !p.busy))
+        companion_.fps=60;
+    else if ((pose.clip==Clip::Sit || pose.clip==Clip::Doze) && pose.phase<1)
+        companion_.fps=30;
+    else if (pose.clip==Clip::Sleep)
+        companion_.fps=10;
+    else
+        companion_.fps=20;
+    return companion_;
+}

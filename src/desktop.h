@@ -1,0 +1,36 @@
+#pragma once
+#include "motion.h"
+#include <windows.h>
+#include <functional>
+
+inline constexpr wchar_t desktopClass[]=L"GeminiCursor.Desktop";
+inline constexpr int openStudioCommand=1001;
+
+struct Preferences {
+    int height=128; // DIPs, available sizes 80, 104, 128, 160, 200
+    Look look=Look::Mist;
+    bool visible=true, sound=false, hideFullscreen=true;
+};
+
+struct DesktopServices {
+    // Caller owns pixels until the next draw. Square output, top-down premultiplied BGRA8,
+    // side x side pixels. The model is centered and standing height = height.
+    std::function<const uint8_t*(const Pose&,int side,int height)> draw;
+    std::function<void()> showStudio;
+    std::function<bool()> inStudio; // true while using the studio
+    std::function<void(Clip)> cue;
+    std::function<void()> changed; // preferences changed, redraw studio and save
+    std::function<void()> onExit;
+};
+
+// Run on main UI thread. Message loop, instance ownership and persistence live in main.cpp.
+class Desktop {
+public:
+    bool start(HINSTANCE instance, HICON icon, Preferences& prefs, DesktopServices services);
+    void refresh(); // settings changed externally
+    void stop();
+    HWND window() const; // for testing/shutdown; visible overlay HWND
+private:
+    struct State;
+    State* state=nullptr;
+};

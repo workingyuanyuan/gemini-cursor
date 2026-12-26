@@ -1,0 +1,64 @@
+# Gemini cursor
+
+把 Gemini 變成跟著滑鼠移動的 Windows 桌面角色。她會看向游標、追星、打盹，也可以在工作室裡旋轉、逐格播放和顯示骨架。參考 [Cat Cursor](https://cat-cursor-xi.vercel.app/) 的互動方式，依使用者提供的 Gemini 插畫重新設計造型與動作。
+
+![四款角色風格的正面及小尺寸對照](docs/Looks.png)
+
+## 使用
+
+在 Windows x64 上開啟 `GeminiCursor.exe`。執行檔內含模型、動畫、著色器、圖示和三個音效。保留系統原有的滑鼠指標和點擊位置，透明視窗可點擊穿透。程式不需安裝，也不會新增開機啟動項目。
+
+再開一次，或按兩下系統匣圖示，就能使用工作室。按 **1 至 4** 切換風格。程式會記住風格、高度、音效與全螢幕設定，音效預設關閉。游標移入工作室時，桌面角色會暫時隱藏。關閉工作室後，從系統匣的右鍵選單選擇「結束」才會退出程式。
+
+| 按鍵 | 風格 | 特徵 |
+| --- | --- | --- |
+| 1 | 柔光插畫 | 預設款。藍紫漸層、柔光與淡色輪廓 |
+| 2 | 奶霜公仔 | 柔霧色彩與圓潤的大頭比例 |
+| 3 | 星彩動畫 | 明暗分層、彩色高光與細描邊 |
+| 4 | 平塗貼紙 | 大頭小身、平塗色塊與白色外框 |
+
+![繁體中文動作工作室](docs/Studio.png)
+
+按 **P** 進入游標試玩。圖鑑支援拖曳旋轉、滾輪縮放、**B** 顯示骨架、空白鍵播放、左右鍵逐格移動。**Ctrl+S** 可儲存一張透明 PNG。**Ctrl+Shift+S** 將所選動作以 30 fps 輸出成一張透明序列圖。每格 256 像素，每列 10 格。匯出固定取景，保留風格及攝影角度。
+
+所有手勢、鍵盤操作和移除方式見 [使用說明](docs/Guide.txt)。支援 `GeminiCursor.exe --studio` 及 `GeminiCursor.exe --exit`。只有偏好設定會寫入 `%LOCALAPPDATA%\Gemini cursor\preferences.ini`。滑鼠輸入只用於即時動作，不寫入檔案。
+
+## 造型與動作
+
+以兩張表情貼圖的比例、異色瞳、四芒星髮夾和全身圖的深藍星飾裙為主。用內建 ImageGen 製作 [Q 版三視圖](art/Gemini-turnaround.png)，並保留[繪圖提示詞](art/turnaround-prompt.txt)。角色由曲線、旋轉面和三角網格建立，頂點最多有四個骨骼權重。短音效以 Sound 生成。
+
+- [Gemini.blend](models/Gemini.blend) 含 49 根骨骼與 16 個可編輯動作。Blender 5.3 的 Layout 可看頂點顏色，Animation 可選取動作與骨骼。
+- [Gemini.glb](models/Gemini.glb) 是原始骨架、動作與頂點色。另可產生四款 GLB，各自保留材質顏色、頭身比例與完整動作。它們使用 `KHR_materials_unlit`，將靜止姿勢的光色寫入頂點。Windows 中的動態高光、輪廓、地面影子與星光特效需要即時著色器。
+- 桌面版使用 Direct3D 11 繪製，失去硬體加速時可使用 WARP。預覽與桌面版共用骨架、動作和著色器。小圖最高每像素取樣 16 次。小尺寸下會簡化細碎飾品。
+
+![骨架顯示](docs/Skeleton.png)
+
+## 從原始碼建置
+
+Windows 使用 x64 Python 3.12 至 3.14、Python Launcher、Visual Studio 2022 的 C++ 桌面開發工具與含 FXC 的 Windows SDK。於專案根目錄執行下列命令。首次執行會建立虛擬環境並下載建模套件。
+
+```bat
+build.cmd
+tools\compile.cmd test
+tools\compile.cmd smoke
+```
+
+產物是 `dist\GeminiCursor.exe`。smoke 測試會短暫啟動程式和工作室，執行前先結束其他 Gemini cursor 實例。若已存在設定資料夾，測試略過會寫入偏好的案例。
+
+使用 WSL 時可將原始碼留在 Linux，由同機 Windows 編譯。建置目錄預設在 `C:\tmp\GeminiCursor-build`，可用 `GEMINI_STAGE` 改為另一個 Windows 掛載目錄。可用 `PYTHON` 指定已裝好依賴的直譯器。
+
+```bash
+uv venv .venv --python 3.12
+uv pip install -r tools/requirements.txt
+tools/win.sh app
+tools/win.sh test
+tools/win.sh smoke
+tools/looks.sh
+/mnt/c/tmp/GeminiCursor-build/build/render.exe --audit
+tools/win.sh looks
+blender -b -t 2 --factory-startup --python-exit-code 1 -P tools/blend.py
+tools/showcase.sh
+.venv/bin/python tools/package.py
+```
+
+`tools/looks.sh` 生成靜態風格對照素材。渲染測試會檢查各動作在不同視角的留白、透明通道與像素預乘。 `tools/win.sh looks` 會使用同一份 HLSL 產生頂點顏色，將四個 GLB 寫入 `dist/looks`。Blender 腳本會重新開啟專案並比對蒙皮和每段動作。示範影片需要 FFmpeg，游標路徑使用固定的測試資料。打包腳本只寫入本機 `dist`。

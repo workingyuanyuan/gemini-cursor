@@ -1,0 +1,9 @@
+#define ID_APP 101
+#define ID_MODEL 102
+#define ID_VERTEX 103
+#define ID_PIGMENT 104
+#define ID_CANVAS 105
+#define ID_FINISH 106
+#define ID_CLICK 107
+#define ID_MEOW 108
+#define ID_SPIN 109

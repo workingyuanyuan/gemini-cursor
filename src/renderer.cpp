@@ -1,0 +1,347 @@
+#include "renderer.h"
+#include "resource.h"
+#include <d3d11.h>
+#include <DirectXMath.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+#include <utility>
+
+#pragma comment(lib,"d3d11.lib")
+
+using namespace DirectX;
+using Microsoft::WRL::ComPtr;
+
+namespace {
+constexpr int jointLimit=64;
+struct Blob {
+    const uint8_t* ptr;
+    size_t length;
+    Blob(HINSTANCE module, int id) {
+        auto resource=FindResourceW(module,MAKEINTRESOURCEW(id),RT_RCDATA);
+        if (!resource) throw std::runtime_error("Missing embedded resource");
+        ptr=static_cast<const uint8_t*>(LockResource(LoadResource(module,resource)));
+        length=SizeofResource(module,resource);
+        if (!ptr || !length) throw std::runtime_error("Empty resource");
+    }
+    const uint8_t* take(size_t bytes) {
+        if(bytes>length) throw std::runtime_error("Truncated character resource");
+        const auto data=ptr;
+        ptr+=bytes;
+        length-=bytes;
+        return data;
+    }
+    template<typename T> T read() {
+        T v;
+        std::memcpy(&v,take(sizeof(v)),sizeof(v));
+        return v;
+    }
+};
+
+struct Joint { int parent; XMFLOAT3 bind; char name[32]; };
+struct Sample { XMFLOAT3 delta; XMFLOAT4 rotation; XMFLOAT3 scale; };
+static_assert(sizeof(Sample)==40 && sizeof(Joint)==48);
+struct Track {
+    unsigned frames;
+    const Sample* data;
+    Sample eval(int n, int bone, float phase) const {
+        const auto index=std::clamp(phase,0.f,1.f)*(frames-1);
+        const auto first=static_cast<unsigned>(index);
+        const auto& a=data[first*n+bone];
+        const auto& b=data[std::min(first+1,frames-1)*n+bone];
+        return blend(a,b,index-first);
+    }
+    static Sample blend(const Sample& a,const Sample& b,float k) {
+        Sample output;
+        XMStoreFloat3(&output.delta,XMVectorLerp(XMLoadFloat3(&a.delta),XMLoadFloat3(&b.delta),k));
+        XMStoreFloat3(&output.scale,XMVectorLerp(XMLoadFloat3(&a.scale),XMLoadFloat3(&b.scale),k));
+        XMStoreFloat4(&output.rotation,XMQuaternionSlerp(XMLoadFloat4(&a.rotation),XMLoadFloat4(&b.rotation),k));
+        return output;
+    }
+};
+struct Frame {
+    XMFLOAT4X4 transforms[jointLimit],camera;
+    XMFLOAT4 size,playback,feature,options;
+};
+
+void check(HRESULT hr,const char* stage) {
+    if(FAILED(hr)) {
+        char message[160];
+        sprintf_s(message,"%s (0x%08lX)",stage,static_cast<unsigned long>(hr));
+        throw std::runtime_error(message);
+    }
+}
+struct Target {
+    int w=0,h=0,ss=0;
+    ComPtr<ID3D11RenderTargetView> albedo, output;
+    ComPtr<ID3D11ShaderResourceView> pigment,depthRead;
+    ComPtr<ID3D11DepthStencilView> depth;
+    ComPtr<ID3D11Texture2D> result,staging;
+    std::vector<uint8_t> bytes;
+    void create(ID3D11Device* d,int width,int height,int samples) {
+        auto texture=[&](DXGI_FORMAT format,UINT bind,int scale=1) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=width*scale; desc.Height=height*scale;
+            desc.MipLevels=1; desc.ArraySize=1;
+            desc.SampleDesc.Count=1; desc.Format=format; desc.BindFlags=bind;
+            if(!bind) { desc.Usage=D3D11_USAGE_STAGING; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ; }
+            ComPtr<ID3D11Texture2D> out;
+            check(d->CreateTexture2D(&desc,nullptr,&out),"Create target texture");
+            return out;
+        };
+        auto color=texture(DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,samples);
+        check(d->CreateRenderTargetView(color.Get(),nullptr,&albedo),"Pigment target");
+        check(d->CreateShaderResourceView(color.Get(),nullptr,&pigment),"Pigment texture");
+        auto z=texture(DXGI_FORMAT_R32_TYPELESS,D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE,samples);
+        D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
+        vd.Format=DXGI_FORMAT_D32_FLOAT; vd.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        check(d->CreateDepthStencilView(z.Get(),&vd,&depth),"Depth target");
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format=DXGI_FORMAT_R32_FLOAT; sd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels=1;
+        check(d->CreateShaderResourceView(z.Get(),&sd,&depthRead),"Depth texture");
+        result=texture(DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_RENDER_TARGET);
+        staging=texture(DXGI_FORMAT_B8G8R8A8_UNORM,0);
+        check(d->CreateRenderTargetView(result.Get(),nullptr,&output),"Output target");
+        bytes.resize(size_t(width)*height*4);
+        w=width; h=height; ss=samples;
+    }
+};
+}
+
+struct Renderer::Impl {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<ID3D11VertexShader> skin,canvas;
+    ComPtr<ID3D11PixelShader> paint,ink;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11Buffer> vertices,indices,constants;
+    ComPtr<ID3D11RasterizerState> raster;
+    Target targets[3]; // independently sized desktop, workspace, thumbnails
+    int count=0, numIndices=0;
+    Joint bones[jointLimit]{};
+    Track tracks[clipCount]{};
+    std::vector<JointPoint> projected;
+    std::wstring message;
+    bool warp=false, ready=false;
+    Look look=Look::Mist;
+
+    void create(HINSTANCE module,bool forceSoftware) {
+        const UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        D3D_FEATURE_LEVEL required=D3D_FEATURE_LEVEL_11_0;
+        auto createDevice=[&](D3D_DRIVER_TYPE type) {
+            return D3D11CreateDevice(nullptr,type,nullptr,flags,&required,1,D3D11_SDK_VERSION,
+                                     device.ReleaseAndGetAddressOf(),nullptr,ctx.ReleaseAndGetAddressOf());
+        };
+        warp=forceSoftware || FAILED(createDevice(D3D_DRIVER_TYPE_HARDWARE));
+        if (warp) check(createDevice(D3D_DRIVER_TYPE_WARP),"Direct3D 11");
+        Blob vs(module,ID_VERTEX),ps(module,ID_PIGMENT),quad(module,ID_CANVAS),post(module,ID_FINISH);
+        check(device->CreateVertexShader(vs.ptr,vs.length,nullptr,&skin),"Skin vertex shader");
+        check(device->CreateVertexShader(quad.ptr,quad.length,nullptr,&canvas),"Canvas vertex shader");
+        check(device->CreatePixelShader(ps.ptr,ps.length,nullptr,&paint),"Colour shader");
+        check(device->CreatePixelShader(post.ptr,post.length,nullptr,&ink),"Outline shader");
+        const D3D11_INPUT_ELEMENT_DESC attrs[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDWEIGHT",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,32,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,36,D3D11_INPUT_PER_VERTEX_DATA,0}
+        };
+        check(device->CreateInputLayout(attrs,ARRAYSIZE(attrs),vs.ptr,vs.length,&layout),"Skin input");
+        D3D11_RASTERIZER_DESC state{};
+        state.FillMode=D3D11_FILL_SOLID; state.CullMode=D3D11_CULL_NONE; state.DepthClipEnable=TRUE;
+        check(device->CreateRasterizerState(&state,&raster),"Rasterizer");
+        auto buffer=[&](UINT bytes,UINT bind,const void* data,ID3D11Buffer** b) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth=bytes; desc.BindFlags=bind; desc.Usage=data?D3D11_USAGE_IMMUTABLE:D3D11_USAGE_DEFAULT;
+            D3D11_SUBRESOURCE_DATA d{data,0,0};
+            check(device->CreateBuffer(&desc,data?&d:nullptr,b),"Create geometry buffer");
+        };
+        Blob model(module,ID_MODEL);
+        if(std::memcmp(model.take(4),"GMC2",4)!=0) throw std::runtime_error("Wrong model version");
+        const auto vertexCount=model.read<unsigned>();
+        numIndices=model.read<int>(); count=model.read<int>();
+        if(model.read<int>()!=clipCount || count>jointLimit || count<=0) throw std::runtime_error("Rig mismatch");
+        buffer(vertexCount*40,D3D11_BIND_VERTEX_BUFFER,model.take(size_t(vertexCount)*40),&vertices);
+        buffer(numIndices*4,D3D11_BIND_INDEX_BUFFER,model.take(size_t(numIndices)*4),&indices);
+        buffer(sizeof(Frame),D3D11_BIND_CONSTANT_BUFFER,nullptr,&constants);
+        projected.clear();
+        for(int i=0;i<count;i++) {
+            bones[i]=model.read<Joint>();
+            if (bones[i].parent>=i) throw std::runtime_error("Invalid joint order");
+            projected.push_back({bones[i].parent,0,0,0,bones[i].name});
+        }
+        for(int i=0;i<clipCount;i++) {
+            unsigned frames=model.read<unsigned>();
+            if(frames<2 || fabsf(model.read<float>()-clips[i].seconds)>.001f)
+                throw std::runtime_error("Animation length mismatch");
+            tracks[i]={frames,reinterpret_cast<const Sample*>(model.take(size_t(count)*frames*sizeof(Sample)))};
+        }
+        message.clear();
+        ready=true;
+    }
+
+    void poseFrame(const Pose& pose, const Shot& shot, Frame& frame) {
+        XMMATRIX absolute[jointLimit];
+        const float pixels=shot.size/820.f;
+        const auto camera=XMMatrixTranslation(0,-410.f,0)*XMMatrixRotationY(shot.yaw)*XMMatrixRotationX(shot.pitch);
+        XMStoreFloat4x4(&frame.camera,camera);
+        frame.size={float(shot.width),float(shot.height),shot.size,0};
+        frame.playback={float(int(pose.clip)),pose.phase,shot.height*.5f+shot.size*.495f,1.f};
+        frame.options={float(shot.sticker),float(shot.effects),shot.width*.5f,float(int(look))};
+        const auto& track=tracks[int(pose.clip)];
+        // Preserve floor contact as the four figurine proportions change.
+        const float headScale=look==Look::Cream?1.205f:look==Look::Paper?1.32f:look==Look::Mist?1.08f:1.f;
+        const float bodyScale=820.f/(820.f+(headScale-1.f)*394.f);
+        for(int i=0;i<count;i++) {
+            auto sample=track.eval(count,i,pose.phase);
+            if(pose.blend<1)
+                sample=Track::blend(tracks[int(pose.previous)].eval(count,i,pose.previousPhase),sample,pose.blend);
+            auto& point=projected[i];
+            const int parent=bones[i].parent;
+            const auto bind=XMLoadFloat3(&bones[i].bind);
+            auto local=parent>=0?XMVectorSubtract(bind,XMLoadFloat3(&bones[parent].bind)):bind;
+            XMMATRIX turn=XMMatrixRotationQuaternion(XMQuaternionNormalize(XMLoadFloat4(&sample.rotation)));
+            if(parent<0) {
+                sample.scale={bodyScale,bodyScale,bodyScale};
+                sample.delta.y-=(1-bodyScale)*bones[i].bind.y;
+                if(pose.clip==Clip::Scroll && pose.direction<0) turn=XMMatrixTranspose(turn);
+                turn=turn*XMMatrixRotationY(pose.yaw)*XMMatrixRotationZ(-.084f*pose.lean);
+            } else if(point.name=="Head") {
+                sample.scale={headScale,headScale,headScale};
+                turn=turn*XMMatrixRotationRollPitchYaw(pose.pitch*.80f,pose.gazeX*.10f,pose.lean*.038f);
+            } else if(point.name=="Locks") {
+                // Keep the skirt hem and tail visible under the larger heads.
+                float inv=1.f/headScale;
+                sample.scale={inv,inv,inv};
+                sample.delta.y-=12.f*(headScale-1);
+                turn=turn*XMMatrixRotationZ(-pose.lean*.115f);
+            } else if(point.name=="Tail") {
+                float x=1.f+(headScale-1)*.6f;
+                sample.scale={x,1,1};
+            } else if(point.name=="Iris.L" || point.name=="Iris.R") {
+                sample.delta.x+=pose.gazeX*3.75f;
+                sample.delta.y-=pose.gazeY*2.1f;
+            } else if(point.name=="Ends" || point.name=="Tail.1") {
+                turn=turn*XMMatrixRotationZ(-pose.lean*.115f);
+            }
+            local=XMVectorAdd(local,XMLoadFloat3(&sample.delta));
+            auto m=XMMatrixScalingFromVector(XMLoadFloat3(&sample.scale))*turn*XMMatrixTranslationFromVector(local);
+            absolute[i]=parent<0?m:m*absolute[parent];
+            XMStoreFloat4x4(&frame.transforms[i],XMMatrixTranslationFromVector(XMVectorNegate(bind))*absolute[i]);
+            XMFLOAT3 q;
+            XMStoreFloat3(&q,XMVector3TransformCoord(XMVectorZero(),absolute[i]*camera));
+            point.x=shot.width*.5f+q.x*pixels;
+            point.y=shot.height*.5f-q.y*pixels;
+            point.z=q.z;
+            if(point.name=="Head") {
+                // Use a point inside the skull. A single eye shifts sideways in
+                // profile and retracts during a blink, carrying its effects away.
+                XMFLOAT3 face;
+                XMStoreFloat3(&face,XMVector3TransformCoord(XMVectorSet(0,90,36,1),absolute[i]*camera));
+                frame.feature.x=shot.width*.5f+face.x*pixels;
+                frame.feature.y=shot.height*.5f-face.y*pixels;
+            } else if(point.name==(pose.clip==Clip::Left?"Hand.R":"Hand.L")) {
+                frame.feature.z=point.x; frame.feature.w=point.y;
+            }
+            if(point.name=="Hips")
+                frame.playback.w=std::clamp(1.f-(q.y+105.f)/175.f,.15f,1.f);
+        }
+    }
+
+    const uint8_t* render(const Pose& pose,const Shot& shot) {
+        if(!ready) throw std::runtime_error("Device unavailable");
+        if(shot.width<=0 || shot.height<=0 || shot.width>4096 || shot.height>4096)
+            throw std::runtime_error("Invalid render size");
+        auto& target=targets[shot.sticker?0:(shot.width>300?1:2)];
+        const int ss=warp?(shot.width<=304?2:1):
+                     (shot.width<=300?4:(shot.width<=960?3:2));
+        if(target.w!=shot.width || target.h!=shot.height || target.ss!=ss) {
+            target=Target{};
+            target.create(device.Get(),shot.width,shot.height,ss);
+        }
+        Frame frame{};
+        poseFrame(pose,shot,frame);
+        frame.size.w=float(ss);
+        ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
+        ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+        ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        ctx->RSSetState(raster.Get());
+        D3D11_VIEWPORT vp{0,0,float(target.w*ss),float(target.h*ss),0,1};
+        ctx->RSSetViewports(1,&vp);
+        const float clear[4]={};
+        ctx->ClearRenderTargetView(target.albedo.Get(),clear);
+        ctx->ClearDepthStencilView(target.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
+        ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
+        const UINT stride=40,offset=0;
+        ctx->IASetInputLayout(layout.Get());
+        ctx->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
+        ctx->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R32_UINT,0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(skin.Get(),nullptr,0);
+        ctx->PSSetShader(paint.Get(),nullptr,0);
+        ctx->DrawIndexed(numIndices,0,0);
+
+        ctx->IASetInputLayout(nullptr);
+        ctx->OMSetRenderTargets(1,target.output.GetAddressOf(),nullptr);
+        vp.Width=float(target.w); vp.Height=float(target.h);
+        ctx->RSSetViewports(1,&vp);
+        ctx->VSSetShader(canvas.Get(),nullptr,0);
+        ctx->PSSetShader(ink.Get(),nullptr,0);
+        ID3D11ShaderResourceView* tex[]={target.pigment.Get(),target.depthRead.Get()};
+        ctx->PSSetShaderResources(0,2,tex);
+        ctx->Draw(3,0);
+        ID3D11ShaderResourceView* none[2]={};
+        ctx->PSSetShaderResources(0,2,none);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->CopyResource(target.staging.Get(),target.result.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read skin surface");
+        const size_t pitch=size_t(shot.width)*4;
+        for(int i=0;i<shot.height;i++)
+            std::memcpy(&target.bytes[i*pitch],static_cast<const uint8_t*>(mapped.pData)+i*mapped.RowPitch,pitch);
+        ctx->Unmap(target.staging.Get(),0);
+        return target.bytes.data();
+    }
+};
+
+Renderer::Renderer(): self(std::make_unique<Impl>()) {}
+Renderer::~Renderer()=default;
+bool Renderer::init(HINSTANCE instance,bool forceSoftware) {
+    module=instance;
+    useSoftware=forceSoftware;
+    auto look=self->look;
+    self=std::make_unique<Impl>();
+    self->look=look;
+    try { self->create(instance,useSoftware); retryAfter=0; return true; }
+    catch(const std::exception& e) {
+        self->message.assign(e.what(),e.what()+std::strlen(e.what()));
+        retryAfter=GetTickCount64()+1000;
+        return false;
+    }
+}
+const uint8_t* Renderer::draw(const Pose& pose,const Shot& view) {
+    // The studio can be the only active consumer after a display-driver reset.
+    // Recover here so hiding the desktop pet cannot prevent recreation.
+    if(!self->ready && (!module || GetTickCount64()<retryAfter || !init(module,useSoftware))) return nullptr;
+    try { return self->render(pose,view); }
+    catch(const std::exception& e) {
+        self->message.assign(e.what(),e.what()+std::strlen(e.what()));
+        if(self->device && FAILED(self->device->GetDeviceRemovedReason())) {
+            self->ready=false;
+            retryAfter=GetTickCount64()+500;
+        }
+        return nullptr;
+    }
+}
+const std::vector<JointPoint>& Renderer::joints() const { return self->projected; }
+const std::wstring& Renderer::error() const { return self->message; }
+bool Renderer::software() const { return self->warp; }
+
+void Renderer::setLook(Look style) { self->look=style; }
+void Renderer::releaseStudioTargets() {
+    self->targets[1]=Target{};
+    self->targets[2]=Target{};
+}

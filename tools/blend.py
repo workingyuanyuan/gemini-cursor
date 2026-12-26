@@ -1,0 +1,107 @@
+"""Run after bake.py with blender -b --factory-startup --python-exit-code 1 -P tools/blend.py."""
+from pathlib import Path
+from math import pi
+import runpy
+
+import bpy
+from mathutils import Quaternion
+
+MODEL = Path(__file__).resolve().parents[1] / 'models' / 'Gemini.glb'
+BLEND = MODEL.with_suffix('.blend')
+FPS = 30
+
+
+def organize(rig):
+    # The importer also stashes muted copies in the NLA. Keep a single
+    # editable action per clip, protected even when switching actions.
+    animation = rig.animation_data
+    for action in bpy.data.actions:
+        action.use_fake_user = True
+    for track in list(animation.nla_tracks):
+        animation.nla_tracks.remove(track)
+    animation.action = bpy.data.actions['Idle']
+    rig.show_in_front = True
+    rig.data.display_type = 'STICK'
+
+    groups = [
+        ('Body', 'THEME04', 'Root Hips Spine Chest Head'),
+        ('Arms', 'THEME03', 'Arm Sleeve Hand'),
+        ('Legs', 'THEME03', 'Thigh Shin Shoe'),
+        ('Expression', 'THEME02', 'Eye Iris Lid Smile Mouth Ear'),
+        ('Hair', 'THEME06', 'Ahoge Fringe Locks Ends Bun Tress Curl Wave Barrette'),
+        ('Dress', 'THEME09', 'Skirt Hem Ribbon'),
+        ('Tail', 'THEME05', 'Tail'),
+    ]
+    for label, palette, names in groups:
+        collection = rig.data.collections.new(label)
+        for bone in rig.data.bones:
+            if bone.name.split('.')[0] in names.split():
+                collection.assign(bone)
+                bone.color.palette = palette
+    assert all(len(b.collections) == 1 for b in rig.data.bones)
+
+    # glTF has no tips. Shorten oversized leaf bones without changing
+    # pivots, rest orientations, parenting or animation.
+    bpy.ops.object.mode_set(mode='EDIT')
+    for bone in rig.data.edit_bones:
+        if not bone.children:
+            bone.length = min(bone.length, .055)
+    bpy.ops.object.mode_set(mode='OBJECT')
+
+
+def workspaces():
+    # Layout opens on the character. Animation pairs the same preview with
+    # a rig view and the action picker on the selected armature.
+    for name in ('Layout', 'Animation', 'Modeling'):
+        screen = bpy.data.screens[name]
+        views = [a for a in screen.areas if a.type == 'VIEW_3D']
+        for area in views:
+            controls = name == 'Modeling' or (name == 'Animation' and area == min(views, key=lambda a: a.width))
+            space = area.spaces.active
+            space.shading.type = 'SOLID'
+            space.shading.light = 'STUDIO'
+            space.shading.studio_light = 'paint.sl'
+            space.shading.color_type = 'VERTEX'
+            space.shading.show_specular_highlight = False
+            space.overlay.show_overlays = controls
+            space.overlay.show_relationship_lines = False
+            space.overlay.show_cursor = False
+            space.overlay.show_floor = False
+            space.overlay.show_axis_x = False
+            space.overlay.show_axis_y = False
+            view = space.region_3d
+            view.view_rotation = Quaternion((1, 0, 0), pi / 2)
+            view.view_perspective = 'ORTHO'
+            view.view_location = (.025, 0, .5)
+            view.view_distance = .99 * max(1, area.width / area.height)
+        if name == 'Animation':
+            for area in screen.areas:
+                if area.type == 'DOPESHEET_EDITOR':
+                    area.spaces.active.ui_mode = 'ACTION'
+
+
+def build():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.preferences.filepaths.save_version = 0
+    scene = bpy.context.scene
+    scene.render.fps = FPS
+    scene.view_settings.view_transform = 'Standard'
+    bpy.ops.import_scene.gltf(filepath=str(MODEL), disable_bone_shape=True,
+                              bone_heuristic='FORTUNE')
+    rig, = (o for o in scene.objects if o.type == 'ARMATURE')
+    bpy.ops.object.select_all(action='DESELECT')
+    bpy.context.view_layer.objects.active = rig
+    rig.select_set(True)
+    organize(rig)
+    scene.frame_start = 0
+    scene.frame_end = round(rig.animation_data.action.frame_range[1]) - 1
+    scene.frame_set(0)
+    workspaces()
+    bpy.ops.wm.save_as_mainfile(filepath=str(BLEND), compress=True)
+
+
+if __name__ == '__main__':
+    if not bpy.app.background:
+        raise RuntimeError('Run this script in background mode (-b).')
+    build()
+    runpy.run_path(str(MODEL.parents[1] / 'tests' / 'check_blend.py'), run_name='__main__')

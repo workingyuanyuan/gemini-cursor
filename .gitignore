@@ -1,0 +1,13 @@
+build/
+dist/
+.venv/
+.vs/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.res
+*.blend1
+__pycache__/
+*.pyc

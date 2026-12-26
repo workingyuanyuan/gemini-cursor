@@ -1,0 +1,44 @@
+#pragma once
+#include "motion.h"
+#include <array>
+#include <cstddef>
+
+class Follow {
+public:
+    // Call once per tick with monotonically increasing seconds, target monitor work area,
+    // and nominal standing character height in physical pixels. Can reset via Follow{}.
+    Companion tick(double now, const Pointer& p, Region bounds, float height);
+private:
+    struct Point { float x=0, y=0; };
+    struct Axis {
+        int side=1, candidate=0;
+        double candidateAt=0;
+        int choose(double now, float negativeRoom, float positiveRoom, float offset, float height, int preferred);
+    };
+    struct Shake {
+        int axis=0, direction=0, strokes=0, strongStrokes=0;
+        float origin=0, farthest=0;
+        double beganAt=0, farthestAt=0, lastMotionAt=0, firstTurnAt=0;
+    };
+    struct Gesture { Clip clip; double at; float direction; };
+
+    void queue(Clip clip, double now, float direction=1);
+    void discardLeft(double at);
+    Clip detectShake(double now, float elapsed, const Pointer& p, float height);
+    void enter(Clip clip, double now, float direction=1);
+
+    Companion companion_;
+    Region bounds_;
+    float height_=0;
+    Point raw_, aim_, velocity_, leftOrigin_, lastClick_;
+    double lastTick_=0, activeAt_=0, movedAt_=0, clipAt_=0, previousAt_=0;
+    double lastClickAt_=0, leftDownAt_=0, lastWheelAt_=0, shakeReadyAt_=0;
+    float wheelDirection_=1;
+    Axis horizontal_, vertical_;
+    Shake shake_;
+    Clip gait_=Clip::Idle;
+    std::array<Gesture, 8> pending_{};
+    std::size_t pendingCount_=0;
+    bool initialized_=false, leftHeld_=false, rightHeld_=false, middleHeld_=false;
+    bool dragging_=false, clickRecorded_=false, wheelRecorded_=false;
+};
