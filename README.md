@@ -1,21 +1,26 @@
 # Gemini cursor
 
-把 Gemini 變成跟著滑鼠移動的 Windows 桌面角色。她會看向游標、追星、打盹，也可以在工作室裡旋轉、逐格播放和顯示骨架。參考 [Cat Cursor](https://cat-cursor-xi.vercel.app/) 的互動方式，依使用者提供的 Gemini 插畫重新設計造型與動作。
+把 Gemini 變成跟著滑鼠移動的 Windows 桌面角色。預設的星萌貓會盯著游標、伸爪拍向點擊處，也會追星和打盹。工作室可以旋轉角色、逐格播放和顯示骨架。參考 [Cat Cursor](https://cat-cursor-xi.vercel.app/) 的互動方式，依使用者提供的 Gemini 插畫重新設計造型與動作。
 
-![四款角色風格的正面及小尺寸對照](docs/Looks.png)
+[觀看星萌貓的拍擊示範](docs/GeminiCat.mp4)（9 秒，含音效和慢動作）
+
+![五款角色風格的正面及小尺寸對照](docs/Looks.png)
 
 ## 使用
 
-在 Windows x64 上開啟 `GeminiCursor.exe`。執行檔內含模型、動畫、著色器、圖示和三個音效。保留系統原有的滑鼠指標和點擊位置，透明視窗可點擊穿透。程式不需安裝，也不會新增開機啟動項目。
+在 Windows x64 上開啟 `GeminiCursor.exe`。執行檔內含模型、動畫、著色器、圖示和四個音效。保留系統原有的滑鼠指標和點擊位置，透明視窗可點擊穿透。程式不需安裝，也不會新增開機啟動項目。
 
-再開一次，或按兩下系統匣圖示，就能使用工作室。按 **1 至 4** 切換風格。程式會記住風格、高度、音效與全螢幕設定，音效預設關閉。游標移入工作室時，桌面角色會暫時隱藏。關閉工作室後，從系統匣的右鍵選單選擇「結束」才會退出程式。
+再開一次，或按兩下系統匣圖示，就能使用工作室。按 **1 至 5** 切換風格。升級會保留上次選擇，按 **5** 就能換成星萌貓。程式會記住風格、高度、音效與全螢幕設定，音效預設關閉。游標移入工作室時，桌面角色會暫時隱藏。關閉工作室後，從系統匣的右鍵選單選擇「結束」才會退出程式。
 
 | 按鍵 | 風格 | 特徵 |
 | --- | --- | --- |
 | 1 | 柔光插畫 | 藍紫漸層、柔光與淡色輪廓 |
-| 2 | 奶霜公仔 | 預設款。柔霧色彩與圓潤的大頭比例 |
+| 2 | 奶霜公仔 | 柔霧色彩與圓潤的大頭比例 |
 | 3 | 星彩動畫 | 明暗分層、彩色高光與細描邊 |
 | 4 | 平塗貼紙 | 大頭小身、平塗色塊與白色外框 |
+| 5 | 星萌貓 | 預設款。四足貓、粉金異色瞳、藍紫漸層毛色與星形髮飾 |
+
+按左鍵或右鍵，星萌貓會用畫面同側的前掌拍向游標。按中鍵會雙爪撲下。按兩下左鍵會連拍。貓先抬掌，約 67 毫秒後肉球壓向按下的位置，短暫停住再回彈。螢幕邊緣空間不足時會縮短撲擊距離。拍擊只移動桌面角色，其他視窗照常接收點擊。
 
 ![繁體中文動作工作室](docs/Studio.png)
 
@@ -25,8 +30,9 @@
 
 ## 造型與動作
 
-以兩張表情貼圖的比例、異色瞳、四芒星髮夾和全身圖的深藍星飾裙為主。用內建 ImageGen 製作 [Q 版三視圖](art/Gemini-turnaround.png)，並保留[繪圖提示詞](art/turnaround-prompt.txt)。角色由曲線、旋轉面和三角網格建立，頂點最多有四個骨骼權重。短音效以 Sound 生成。
+以兩張表情貼圖的比例、異色瞳、四芒星髮夾和全身圖的深藍星飾裙為主。用內建 ImageGen 製作 [Q 版三視圖](art/Gemini-turnaround.png)，並保留[繪圖提示詞](art/turnaround-prompt.txt)。角色由曲線、旋轉面和三角網格建立，頂點最多有四個骨骼權重。原始短音效以 Sound 生成。貓掌聲由原點擊聲疊合降調音軌並縮短尾音。
 
+- [GeminiCat.blend](models/GeminiCat.blend) 和 [GeminiCat.glb](models/GeminiCat.glb) 含 31 根骨骼和 16 組貓咪動作。前掌有獨立的肉球定位點。桌面和試玩模式用投影後的肉球位置對準按下時的座標，雙爪以中點對準。
 - [Gemini.blend](models/Gemini.blend) 含 49 根骨骼與 16 個可編輯動作。Blender 5.3 的 Layout 可看頂點顏色，Animation 可選取動作與骨骼。
 - [Gemini.glb](models/Gemini.glb) 是原始骨架、動作與頂點色。另可產生四款 GLB，各自保留材質顏色、頭身比例與完整動作。它們使用 `KHR_materials_unlit`，將靜止姿勢的光色寫入頂點。Windows 中的動態高光、輪廓、地面影子與星光特效需要即時著色器。
 - 桌面版使用 Direct3D 11 繪製，失去硬體加速時可使用 WARP。預覽與桌面版共用骨架、動作和著色器。小圖最高每像素取樣 16 次。小尺寸下會簡化細碎飾品。
@@ -57,8 +63,9 @@ tools/looks.sh
 /mnt/c/tmp/GeminiCursor-build/build/render.exe --audit
 tools/win.sh looks
 blender -b -t 2 --factory-startup --python-exit-code 1 -P tools/blend.py
+blender -b -t 2 --factory-startup --python-exit-code 1 -P tools/blend.py -- cat
 tools/showcase.sh
 .venv/bin/python tools/package.py
 ```
 
-`tools/looks.sh` 生成靜態風格對照素材。渲染測試會檢查各動作在不同視角的留白、透明通道與像素預乘。 `tools/win.sh looks` 會使用同一份 HLSL 產生頂點顏色，將四個 GLB 寫入 `dist/looks`。Blender 腳本會重新開啟專案並比對蒙皮和每段動作。示範影片需要 FFmpeg，游標路徑使用固定的測試資料。打包腳本只寫入本機 `dist`。
+`tools/looks.sh` 生成靜態風格對照素材。渲染測試會檢查各動作在不同視角的留白、透明通道與像素預乘，並用五種高度和三種 DPI 測量拍擊落點。 `tools/win.sh looks` 會使用同一份 HLSL 產生頂點顏色，將四個 GLB 寫入 `dist/looks`。Blender 腳本會重新開啟專案並比對蒙皮和每段動作。示範影片需要 FFmpeg，游標路徑使用固定的測試資料。打包腳本只寫入本機 `dist`。

@@ -22,12 +22,14 @@ struct Simulation {
     Region bounds{0, 0, 1920, 1040};
     float size=height;
     double now=100;
+    bool cat=false;
 
     Companion tick(double dt=0) {
         now+=dt;
-        const Companion result=follow.tick(now, p, bounds, size);
+        const Companion result=follow.tick(now, p, bounds, size, cat);
         // The host consumes all edges and wheel deltas after each call.
         p.pressLeft=p.pressRight=p.pressMiddle=false;
+        p.hasPressPoint=false;
         p.wheel=0;
         CHECK(result.pose.phase>=0 && result.pose.phase<=1);
         CHECK(result.pose.previousPhase>=0 && result.pose.previousPhase<=1);
@@ -196,6 +198,127 @@ void clicksAndDragging() {
     CHECK(farClicks.tick(.61).pose.clip==Clip::Idle);
 }
 
+void catPositionAndContact() {
+    Simulation sim;
+    sim.cat=true;
+    sim.p.rawButtons=true;
+    const auto resting=sim.tick();
+    CHECK(near(resting.x-sim.p.x, .50f*height) && near(resting.y-sim.p.y, -.30f*height));
+    verifyClear(resting, sim.p, sim.size);
+
+    // Raw edges own strike entry even if a frame samples the hold before the raw message.
+    sim.p.left=true;
+    CHECK(sim.tick(.016).pose.clip==Clip::Idle);
+    sim.p.pressLeft=true;
+    sim.p.hasPressPoint=true;
+    sim.p.pressX=sim.p.x;
+    sim.p.pressY=sim.p.y;
+    sim.p.x+=100;
+    sim.p.y+=80;
+    auto result=sim.tick(.016);
+    CHECK(result.entered && result.pose.clip==Clip::Left && result.pose.phase==0);
+    CHECK(near(result.strikeX, 900) && near(result.strikeY, 500));
+    CHECK(result.strikeWeight==0);
+    const auto windup=sim.tick(.0125);
+    CHECK(near(windup.pose.blend, .5f) && windup.strikeWeight==0);
+    const auto approach=sim.tick(.028);
+    CHECK(approach.pose.clip==Clip::Left && approach.pose.blend==1);
+    CHECK(approach.strikeWeight>0 && approach.strikeWeight<1);
+    const auto contact=sim.tick(4./60-.0405);
+    CHECK(contact.pose.clip==Clip::Left && near(contact.strikeWeight, 1));
+    CHECK(near(contact.strikeX, 900) && near(contact.strikeY, 500));
+    const auto hold=sim.tick(.099-4./60);
+    CHECK(hold.pose.clip==Clip::Left && near(hold.strikeWeight, 1));
+    const auto release=sim.tick(.071);
+    CHECK(release.pose.clip==Clip::Left && near(release.strikeWeight, .5f));
+    result=sim.tick(.071);
+    CHECK(result.pose.clip==Clip::Drag && result.strikeWeight==0);
+    sim.p.left=false;
+    CHECK(sim.tick(.016).pose.clip!=Clip::Left);
+
+    // At the top of the screen the cat has room to stand below the pointer.
+    Simulation top;
+    top.cat=true;
+    top.p.y=5;
+    CHECK(top.tick().y>top.p.y);
+}
+
+void catPreemption() {
+    Simulation sim;
+    sim.cat=true;
+    sim.p.rawButtons=true;
+    sim.tick();
+    CHECK(sim.tick(23).pose.clip==Clip::Sleep);
+    sim.p.x+=20;
+    CHECK(sim.tick(.05).pose.clip==Clip::Wake);
+    sim.p.pressRight=true;
+    auto result=sim.tick(.01);
+    CHECK(result.entered && result.pose.clip==Clip::Right && result.pose.previous==Clip::Wake);
+
+    // Keep both presses in order through protected contact, including their locations.
+    sim.p.pressMiddle=true;
+    CHECK(!sim.tick(.03).entered);
+    sim.p.pressLeft=true;
+    sim.p.x+=25;
+    CHECK(!sim.tick(.03).entered);
+    result=sim.tick(.041);
+    CHECK(result.entered && result.pose.clip==Clip::Both && near(result.strikeX, sim.p.x-25));
+    CHECK(result.previousWeight>.99f && near(result.previousX,sim.p.x-25));
+    result=sim.tick(.101);
+    CHECK(result.entered && result.pose.clip==Clip::Left && near(result.strikeX, sim.p.x));
+    sim.p.pressLeft=true;
+    result=sim.tick(.12);
+    CHECK(result.entered && result.pose.clip==Clip::Left && result.pose.phase==0);
+    CHECK(!isStrike(sim.tick(.61).pose.clip));
+    sim.p.pressMiddle=true;
+    result=sim.tick(.01);
+    CHECK(result.entered && result.pose.clip==Clip::Both);
+
+    Simulation flick;
+    flick.cat=true;
+    flick.p.pressLeft=flick.p.pressRight=flick.p.pressMiddle=true;
+    flick.p.hasPressPoint=true;
+    flick.p.pressX=-650;
+    flick.p.pressY=412;
+    CHECK(flick.tick().pose.clip==Clip::Left);
+    float x=0,y=0;
+    CHECK(flick.follow.contactTarget(flick.now+.08,x,y) && x==-650 && y==412);
+    CHECK(flick.tick(.105).pose.clip==Clip::Right);
+    CHECK(flick.tick(.105).pose.clip==Clip::Both);
+    CHECK(!flick.follow.contactTarget(flick.now+.15,x,y));
+
+    // A delayed timer must skip stale presses for monitor selection as well as playback.
+    Simulation stalled;
+    stalled.cat=true;
+    stalled.p.pressLeft=true;
+    stalled.tick();
+    stalled.p.pressRight=true;
+    stalled.tick(.01);
+    stalled.p.x=-600;
+    stalled.p.pressMiddle=true;
+    stalled.tick(.07);
+    CHECK(stalled.follow.contactTarget(stalled.now+.19,x,y) && x==-600);
+    CHECK(stalled.tick(.19).pose.clip==Clip::Both);
+
+    Simulation burst;
+    burst.cat=true;
+    for (int i=0;i<10;++i) {
+        burst.p.pressLeft=true;
+        auto tap=burst.tick(.045);
+        CHECK(tap.entered && tap.pose.clip==Clip::Left);
+        CHECK(near(burst.tick(.075).strikeWeight,1));
+    }
+    CHECK(burst.tick(.61).pose.clip==Clip::Idle);
+
+    Simulation asleep;
+    asleep.cat=true;
+    asleep.tick();
+    CHECK(asleep.tick(23).pose.clip==Clip::Sleep);
+    asleep.p.pressLeft=true;
+    result=asleep.tick(.01);
+    CHECK(result.entered && result.pose.clip==Clip::Left && result.pose.previous==Clip::Sleep);
+}
+
 void wheelAndBusy() {
     Simulation sim;
     sim.p.wheel=-120;
@@ -271,6 +394,8 @@ int main() {
     positioning();
     locomotion();
     clicksAndDragging();
+    catPositionAndContact();
+    catPreemption();
     wheelAndBusy();
     restAndWake();
     shaking(false);

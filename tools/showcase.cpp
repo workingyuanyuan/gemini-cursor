@@ -19,6 +19,7 @@ namespace {
 constexpr int width=1440,height=810,fps=60;
 constexpr int count=21*fps;
 constexpr float rad=.01745329252f;
+constexpr Region trackingBounds{64,130,width-64,height-119};
 float ease(float t,float a,float b) {
     float f=std::clamp((t-a)/(b-a),0.f,1.f);
     return f*f*(3-2*f);
@@ -85,21 +86,26 @@ struct Film {
             p.previousPhase=old.phase;
             p.blend=ease(t,start,start+.13f);
         };
-        next(1.30f,Clip::Right,interval(t,1.3f,2.1f));
+        constexpr float slashAt=1.3f;
+        next(slashAt,Clip::Right,interval(t,slashAt,slashAt+info(Clip::Right).seconds));
         next(2.10f,Clip::Run,std::fmod((t-2.1f)/.55f,1.f));
         next(4.30f,Clip::Meow,interval(t,4.3f,5.77f));
+        constexpr float spacing=(width-80.f)/lookCount;
         for(int k=0;k<lookCount;++k) {
-            float x=210.f+k*340.f;
-            if(k) g.line(x-170,155,x-170,548,color(0x6a65b8,.13f),1.2f);
-            auto b=model(g,Look(k),p,444,352,yaw,false);
-            g.image(b.Get(),box(x-222,84,444,444));
+            const Look look=Look(k);
+            Pose pose=p;
+            if(look==Look::Cat && isStrike(pose.clip)) pose.blend=ease(t,slashAt,slashAt+.04f);
+            float x=40+(k+.5f)*spacing;
+            if(k) g.line(x-spacing/2,155,x-spacing/2,548,color(0x6a65b8,.13f),1.2f);
+            auto b=model(g,look,pose,380,304,yaw,false);
+            g.image(b.Get(),box(x-190,119,380,380));
             float y=526;
             g.rect(box(x-80,y-18,36,36),color(0x7662d6),10);
             g.text(std::to_wstring(k+1),box(x-80,y-18,36,36),21,color(0xffffff),700,true,true);
             g.text(lookNames[k],box(x-37,y-25,123,50),24,color(0x332b54),700,true);
-            auto mini=model(g,Look(k),p,184,128,yaw,true);
+            auto mini=model(g,look,pose,184,128,yaw,true);
             g.image(mini.Get(),box(x-122,576,184,184));
-            auto tiny=model(g,Look(k),p,112,80,yaw,true);
+            auto tiny=model(g,look,pose,112,80,yaw,true);
             g.image(tiny.Get(),box(x+25,636,112,112));
             g.text(L"128 px",box(x-72,739,84,26),15,color(0xcdc8ed),500,true,true);
             g.text(L"80 px",box(x+38,739,84,26),15,color(0xcdc8ed),500,true,true);
@@ -111,22 +117,33 @@ struct Film {
         mouse.x=240+235*ease(t,0,1.12f)+612*ease(t,1.12f,2.10f)-520*ease(t,4.38f,5.6f);
         mouse.y=249+70*ease(t,0,1.36f)+66*ease(t,1.5f,2.1f)-90*ease(t,4.38f,5.6f);
         mouse.pressRight=n==135;
-        mouse.wheel=n==195?120:0;
-        mouse.left=t>=4.32f && t<5.68f;
-        mouse.pressLeft=n==260 || n==373 || n==384;
-        if(mouse.pressRight||mouse.wheel||mouse.pressLeft) ping=t;
+        mouse.pressMiddle=n==183;
+        mouse.wheel=n==231?120:0;
+        mouse.left=(n>=273 && n<341) || n==373 || n==384;
+        mouse.pressLeft=n==273 || n==373 || n==384;
+        mouse.hasPressPoint=mouse.pressRight || mouse.pressMiddle || mouse.pressLeft;
+        if(mouse.hasPressPoint) {
+            mouse.pressX=mouse.x;
+            mouse.pressY=mouse.y;
+        }
+        if(mouse.hasPressPoint || mouse.wheel) ping=t;
         if(t<1.12f) cue=L"移動滑鼠";
         else if(t<2.25f) cue=L"快速移動";
-        else if(t<3.25f) cue=L"按右鍵";
-        else if(t<4.32f) cue=L"捲動滾輪";
+        else if(n<183) cue=L"按右鍵";
+        else if(n<231) cue=L"按中鍵";
+        else if(n<273) cue=L"捲動滾輪";
         else if(t<6.2f) cue=L"按住左鍵拖曳";
         else cue=L"按兩下左鍵";
-        pet=follow.tick(t,mouse,{64,130,width-64,height-119},214);
+        pet=follow.tick(t,mouse,trackingBounds,214,true);
     }
     void tracking(Canvas& g,float t) {
-        scene(g,t,L"游標跟隨     ／     奶霜公仔",true);
-        auto b=model(g,Look::Cream,pet.pose,364,214,0,true);
-        g.image(b.Get(),box(std::round(pet.x)-182,std::round(pet.y)-182,364,364));
+        const auto title=std::wstring(L"游標跟隨     ／     ")+lookNames[int(Look::Cat)];
+        scene(g,t,title.c_str(),true);
+        constexpr int side=364;
+        auto b=model(g,Look::Cat,pet.pose,side,214,0,true);
+        auto displayed=pet;
+        placeStrike(displayed,gpu.joints(),side,1.f,trackingBounds);
+        g.image(b.Get(),box(std::round(displayed.x)-side/2,std::round(displayed.y)-side/2,side,side));
         float x=mouse.x,y=mouse.y,age=t-ping;
         if(age>=0 && age<.45f) {
             float r=8+93*ease(age,0,.45f);
@@ -142,21 +159,21 @@ struct Film {
         g.line(505,704,935,704,color(0x9184c8,.45f),1.f);
         g.text(cue,box(446,718,240,56),24,color(0xeeeaff),600,true);
         g.prism(720,745,13);
-        g.text(info(pet.pose.clip).name,box(754,718,240,56),24,color(0xc1beff),700,true);
+        g.text(clipName(pet.pose.clip,Look::Cat),box(754,718,240,56),24,color(0xc1beff),700,true);
     }
     void rig(Canvas& g,float t) {
-        scene(g,t,L"49 根骨骼     ／     16 組動作");
+        scene(g,t,L"骨架     ／     16 組動作");
         Pose p=action(Clip::Walk,std::fmod(t/.93f,1.f));
         if(t>=4.9f) {
             p.previous=Clip::Walk;
             p.previousPhase=p.phase;
             p.clip=Clip::Right;
-            p.phase=interval(t,4.90f,5.95f);
-            p.blend=ease(t,4.9f,5.06f);
+            p.phase=interval(t,4.9f,4.9f+info(p.clip).seconds);
+            p.blend=ease(t,4.9f,4.94f);
         }
         float yaw=-12+360*ease(t,.25f,4.82f);
         constexpr float y=402,side=680;
-        auto modelImage=model(g,Look::Cream,p,int(side),512,yaw,false);
+        auto modelImage=model(g,Look::Cat,p,int(side),512,yaw,false);
         for(int i=0;i<2;++i) {
             float x=i?1054.f:386.f;
             g.halo(x,y,337,335,color(0xffffff,.8f));
@@ -178,7 +195,7 @@ struct Film {
                     g.dot(u.x,u.y,5,color(0x362552));g.dot(u.x,u.y,3,color(0xffffff));
                 }
             }
-            g.text(i?L"骨架":L"奶霜公仔",box(x-135,704,270,56),25,color(0x423764),700,true);
+            g.text(i?L"骨架":lookNames[int(Look::Cat)],box(x-135,704,270,56),25,color(0x423764),700,true);
         }
     }
     bool render(int n) {

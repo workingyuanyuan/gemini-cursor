@@ -1,4 +1,5 @@
 """Export identical skin, triangles and clips to glTF and the compact native resource."""
+import argparse
 import glb
 from pathlib import Path
 import struct
@@ -55,7 +56,7 @@ def native(dest,m,mesh,animations):
             f.write(data.astype('<f4').tobytes())
 
 
-def gltf(dest,m,mesh,animations):
+def gltf(dest,m,mesh,animations,model_name='Gemini'):
     v,idx=mesh
     assert (v["skin"].sum(1)==255).all(), "Weights must add to one"
     blob=bytearray()
@@ -99,9 +100,10 @@ def gltf(dest,m,mesh,animations):
         nodes.append(node)
     inv=np.tile(np.eye(4,dtype='f4'),(count,1,1))
     inv[:,3,:3]=-attr_positions
-    skin=dict(name='Gemini',skeleton=0,joints=list(range(count)),
+    skin=dict(name=model_name,skeleton=0,joints=list(range(count)),
               inverseBindMatrices=accessor(inv,'MAT4'))
-    nodes.append(dict(name='Gemini • Starfall',mesh=0,skin=0))
+    mesh_name='Gemini • Starfall' if model_name=='Gemini' else model_name
+    nodes.append(dict(name=mesh_name,mesh=0,skin=0))
     primitive=dict(attributes=attrs,indices=accessor(idx.reshape(-1),'SCALAR',target=34963),material=0)
     tracks=[]
     for name,length,frames in animations:
@@ -124,18 +126,30 @@ def gltf(dest,m,mesh,animations):
                 samplers.append(dict(input=tx,output=out,interpolation='LINEAR'))
         tracks.append(dict(name=name,samplers=samplers,channels=channels))
     doc=dict(asset=dict(version='2.0',generator='Gemini cursor / tools/bake.py'),scene=0,
-             scenes=[dict(nodes=[0,count],name='Gemini')],nodes=nodes,skins=[skin],animations=tracks,
-             meshes=[dict(name='Gemini',primitives=[primitive])],
+             scenes=[dict(nodes=[0,count],name=model_name)],nodes=nodes,skins=[skin],animations=tracks,
+             meshes=[dict(name=model_name,primitives=[primitive])],
              materials=[dict(name='Hand-painted',doubleSided=True,pbrMetallicRoughness=dict(metallicFactor=0,roughnessFactor=.8))],
              accessors=accessors,bufferViews=views,buffers=[dict(byteLength=len(blob))])
     glb.write(dest,doc,blob)
 
 
-if __name__=='__main__':
-    for d in ('build','models'): (ROOT/d).mkdir(exist_ok=True)
-    model=create()
+def bake(name,model_name,create_model,make_motion):
+    model=create_model()
     mesh=geometry(model)
-    clips=list(motion(model))
-    native(ROOT/'build/gemini.bin',model,mesh,clips)
-    gltf(ROOT/'models/Gemini.glb',model,mesh,clips)
-    print(f'{model.n:,} vertices / {len(mesh[1]):,} triangles / {len(model.joints)} joints / {len(clips)} clips')
+    clips=list(make_motion(model))
+    native(ROOT/f'build/{name}.bin',model,mesh,clips)
+    gltf(ROOT/f'models/{model_name}.glb',model,mesh,clips,model_name)
+    print(f'{model_name}: {model.n:,} vertices / {len(mesh[1]):,} triangles / '
+          f'{len(model.joints)} joints / {len(clips)} clips')
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('model',nargs='?',choices=('gemini','cat'),help='Bake a single model (default: both).')
+    args=parser.parse_args()
+    for d in ('build','models'): (ROOT/d).mkdir(exist_ok=True)
+    if args.model in (None,'gemini'):
+        bake('gemini','Gemini',create,motion)
+    if args.model in (None,'cat'):
+        from cat import create as create_cat, motion as cat_motion
+        bake('cat','GeminiCat',create_cat,cat_motion)
