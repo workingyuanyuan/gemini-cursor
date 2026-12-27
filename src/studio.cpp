@@ -234,7 +234,6 @@ struct Studio::State {
         g.border(panel,19,color(0xe6e5f1));
         g.text(L"動作庫",box(42,94,104,38),19,color(ink),700);
         g.text(L"16",box(105,99,32,29),14,color(accent),700,true,true);
-        g.text(L"點選預覽",box(split-79,95,74,36),12.5f,color(muted),400);
         float left=33,top=143;
         float tileW=(panel.right-left-11-3*6)/4;
         float tileH=(panel.bottom-top-12-3*7)/4;
@@ -360,11 +359,8 @@ struct Studio::State {
         renderModel(g);
         const Clip shown=inPlay?demo.value_or(pet.pose.clip):selected;
         auto label=inPlay?L"游標試玩":info(shown).name;
-        g.text(label,box(x+25,top+16,172,36),24,mainColor,700);
-        if(!inPlay) {
-            g.text(info(selected).hint,box(x+26,top+51,190,24),13,hint,500);
-        } else {
-            g.text(L"移動游標、按鍵或捲動滾輪",box(x+26,top+51,237,26),14,hint,500);
+        g.text(label,box(x+25,top+20,172,36),24,mainColor,700);
+        if(inPlay) {
             auto notice=box(midX(stage)-61,bottom-52,122,32);
             g.rect(notice,color(dark?0x19162f:0xffffff,.89f),16);
             g.dot(notice.left+20,midY(notice),4,color(0x50b998));
@@ -401,7 +397,6 @@ struct Studio::State {
             }
             int degrees=int(std::lround(std::remainder(yaw,360.f)));
             g.text(std::to_wstring(degrees)+L"°",turns,14,mainColor,600,true,true);
-            g.text(L"拖曳旋轉  ·  滾輪縮放",box(x+24,bottom-49,185,32),12.5f,hint);
             if(showBones) {
                 g.text(std::to_wstring(renderer->joints().size())+L" 個關節",box(end-106,bottom-49,88,32),13,mainColor,700,true);
             } else {

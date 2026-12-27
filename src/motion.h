@@ -12,24 +12,24 @@ enum class Clip : uint8_t {
     Idle, Walk, Run, Sit, Doze, Sleep, Wake, Left, Right, Both, Drag, Wait, Scroll, Meow, Spin, Tumble, Count
 };
 constexpr int clipCount = int(Clip::Count);
-struct ClipInfo { const wchar_t *name, *hint; float seconds, poster; };
+struct ClipInfo { const wchar_t *name; float seconds, poster; };
 inline constexpr ClipInfo clips[clipCount] = {
-    {L"待機", L"暫停移動", 4.f, .14f},
-    {L"散步", L"緩慢移動滑鼠", .8f, .23f},
-    {L"快跑", L"快速移動滑鼠", .5f, .20f},
-    {L"坐下", L"讓滑鼠靜止一會兒", 3.f, .55f},
-    {L"打盹", L"繼續保持靜止", 2.f, .31f},
-    {L"熟睡", L"靜置滑鼠，讓她入睡", 4.f, .55f},
-    {L"伸懶腰", L"在睡夢中移動滑鼠", 1.5f, .58f},
-    {L"摘星", L"按下滑鼠左鍵", .6f, .36f},
-    {L"眨眼", L"按下滑鼠右鍵", .6f, .45f},
-    {L"雙手拍", L"按下滑鼠中鍵", .7f, .45f},
-    {L"追星", L"按住左鍵拖曳", 1.f, .24f},
-    {L"等待", L"系統顯示忙碌游標", 2.f, .28f},
-    {L"翻滾", L"捲動滑鼠滾輪", .8f, .49f},
-    {L"喵嗚", L"快速按兩下左鍵", 1.2f, .45f},
-    {L"轉圈", L"輕輕來回晃動滑鼠", 1.8f, .22f},
-    {L"暈頭轉向", L"快速大幅甩動滑鼠", 2.4f, .75f}
+    {L"待機", 4.f, .14f},
+    {L"散步", .8f, .23f},
+    {L"快跑", .5f, .20f},
+    {L"坐下", 3.f, .55f},
+    {L"打盹", 2.f, .31f},
+    {L"熟睡", 4.f, .55f},
+    {L"伸懶腰", 1.5f, .58f},
+    {L"摘星", .6f, .36f},
+    {L"眨眼", .6f, .45f},
+    {L"雙手拍", .7f, .45f},
+    {L"追星", 1.f, .24f},
+    {L"等待", 2.f, .28f},
+    {L"翻滾", .8f, .49f},
+    {L"喵嗚", 1.2f, .45f},
+    {L"轉圈", 1.8f, .22f},
+    {L"暈頭轉向", 2.4f, .75f}
 };
 constexpr const ClipInfo& info(Clip c) { return clips[static_cast<int>(c)]; }
 

@@ -8,7 +8,7 @@ inline constexpr int openStudioCommand=1001;
 
 struct Preferences {
     int height=128; // DIPs, available sizes 80, 104, 128, 160, 200
-    Look look=Look::Mist;
+    Look look=Look::Cream;
     bool visible=true, sound=false, hideFullscreen=true;
 };
 

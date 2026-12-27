@@ -121,6 +121,7 @@ void smoke(const wchar_t* exe) {
             until([&]{return side(pet)==2*((17*MulDiv(height,GetDpiForWindow(pet),96)+19)/20);},"Desktop size change");
             check(prefs.read(L"Size")==height,"Size preference");
         }
+        check(prefs.read(L"Style")==int(Look::Cream),"Cream on first launch");
         send(pet,WM_COMMAND,1002);
         until([&]{return !IsWindowVisible(pet);},"Hide pet");
         send(pet,WM_COMMAND,1002);

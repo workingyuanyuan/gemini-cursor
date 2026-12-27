@@ -124,8 +124,8 @@ struct Film {
         pet=follow.tick(t,mouse,{64,130,width-64,height-119},214);
     }
     void tracking(Canvas& g,float t) {
-        scene(g,t,L"游標跟隨     ／     柔光插畫",true);
-        auto b=model(g,Look::Mist,pet.pose,364,214,0,true);
+        scene(g,t,L"游標跟隨     ／     奶霜公仔",true);
+        auto b=model(g,Look::Cream,pet.pose,364,214,0,true);
         g.image(b.Get(),box(std::round(pet.x)-182,std::round(pet.y)-182,364,364));
         float x=mouse.x,y=mouse.y,age=t-ping;
         if(age>=0 && age<.45f) {
@@ -156,7 +156,7 @@ struct Film {
         }
         float yaw=-12+360*ease(t,.25f,4.82f);
         constexpr float y=402,side=680;
-        auto modelImage=model(g,Look::Mist,p,int(side),512,yaw,false);
+        auto modelImage=model(g,Look::Cream,p,int(side),512,yaw,false);
         for(int i=0;i<2;++i) {
             float x=i?1054.f:386.f;
             g.halo(x,y,337,335,color(0xffffff,.8f));
@@ -178,7 +178,7 @@ struct Film {
                     g.dot(u.x,u.y,5,color(0x362552));g.dot(u.x,u.y,3,color(0xffffff));
                 }
             }
-            g.text(i?L"骨架":L"柔光插畫",box(x-135,704,270,56),25,color(0x423764),700,true);
+            g.text(i?L"骨架":L"奶霜公仔",box(x-135,704,270,56),25,color(0x423764),700,true);
         }
     }
     bool render(int n) {
