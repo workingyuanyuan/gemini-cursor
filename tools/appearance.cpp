@@ -19,7 +19,7 @@ void generate() {
     std::ifstream input("gemini.bin",std::ios::binary);
     uint32_t header[5]{};
     input.read(reinterpret_cast<char*>(header),sizeof(header));
-    const UINT count=header[1],bytes=count*40,words=count*lookCount;
+    const UINT count=header[1],bytes=count*40,words=count*humanLookCount;
     require(input.good() && !memcmp(header,"GMC2",4) && count>0 && count<=1000000,"Model header");
     std::vector<char> data(bytes);
     require(bool(input.read(data.data(),bytes)),"Model vertices");
@@ -61,7 +61,7 @@ void generate() {
     context->CSSetShader(shader.Get(),nullptr,0);
     context->CSSetShaderResources(2,1,srv.GetAddressOf());
     context->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
-    context->Dispatch((count+63)/64,lookCount,1);
+    context->Dispatch((count+63)/64,humanLookCount,1);
     context->ClearState();
     context->CopyResource(staging.Get(),output.Get());
     D3D11_MAPPED_SUBRESOURCE m{};
@@ -71,7 +71,7 @@ void generate() {
     context->Unmap(staging.Get(),0);
     file.close();
     require(file.good(),"Save colours");
-    printf("%u style palettes x %u vertices\n",unsigned(lookCount),count);
+    printf("%u style palettes x %u vertices\n",unsigned(humanLookCount),count);
 }
 }
 

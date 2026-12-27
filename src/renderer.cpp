@@ -116,13 +116,17 @@ struct Renderer::Impl {
     ComPtr<ID3D11VertexShader> skin,canvas;
     ComPtr<ID3D11PixelShader> paint,ink;
     ComPtr<ID3D11InputLayout> layout;
-    ComPtr<ID3D11Buffer> vertices,indices,constants;
+    ComPtr<ID3D11Buffer> constants;
     ComPtr<ID3D11RasterizerState> raster;
     Target targets[3]; // independently sized desktop, workspace, thumbnails
-    int count=0, numIndices=0;
-    Joint bones[jointLimit]{};
-    Track tracks[clipCount]{};
-    std::vector<JointPoint> projected;
+    struct Model {
+        ComPtr<ID3D11Buffer> vertices,indices;
+        int count=0, numIndices=0;
+        Joint bones[jointLimit]{};
+        Track tracks[clipCount]{};
+        std::vector<JointPoint> projected;
+    } human,cat;
+    Model& current() { return look==Look::Cat ? cat : human; }
     std::wstring message;
     bool warp=false, ready=false;
     Look look=Look::Mist;
@@ -159,31 +163,38 @@ struct Renderer::Impl {
             D3D11_SUBRESOURCE_DATA d{data,0,0};
             check(device->CreateBuffer(&desc,data?&d:nullptr,b),"Create geometry buffer");
         };
-        Blob model(module,ID_MODEL);
-        if(std::memcmp(model.take(4),"GMC2",4)!=0) throw std::runtime_error("Wrong model version");
-        const auto vertexCount=model.read<unsigned>();
-        numIndices=model.read<int>(); count=model.read<int>();
-        if(model.read<int>()!=clipCount || count>jointLimit || count<=0) throw std::runtime_error("Rig mismatch");
-        buffer(vertexCount*40,D3D11_BIND_VERTEX_BUFFER,model.take(size_t(vertexCount)*40),&vertices);
-        buffer(numIndices*4,D3D11_BIND_INDEX_BUFFER,model.take(size_t(numIndices)*4),&indices);
         buffer(sizeof(Frame),D3D11_BIND_CONSTANT_BUFFER,nullptr,&constants);
-        projected.clear();
-        for(int i=0;i<count;i++) {
-            bones[i]=model.read<Joint>();
-            if (bones[i].parent>=i) throw std::runtime_error("Invalid joint order");
-            projected.push_back({bones[i].parent,0,0,0,bones[i].name});
-        }
-        for(int i=0;i<clipCount;i++) {
-            unsigned frames=model.read<unsigned>();
-            if(frames<2 || fabsf(model.read<float>()-clips[i].seconds)>.001f)
-                throw std::runtime_error("Animation length mismatch");
-            tracks[i]={frames,reinterpret_cast<const Sample*>(model.take(size_t(count)*frames*sizeof(Sample)))};
-        }
+        auto load=[&](Model& asset,int id) {
+            auto& [vertices,indices,count,numIndices,bones,tracks,projected]=asset;
+            Blob model(module,id);
+            if(std::memcmp(model.take(4),"GMC2",4)!=0) throw std::runtime_error("Wrong model version");
+            const auto vertexCount=model.read<unsigned>();
+            numIndices=model.read<int>(); count=model.read<int>();
+            if(model.read<int>()!=clipCount || count>jointLimit || count<=0) throw std::runtime_error("Rig mismatch");
+            buffer(vertexCount*40,D3D11_BIND_VERTEX_BUFFER,model.take(size_t(vertexCount)*40),&vertices);
+            buffer(numIndices*4,D3D11_BIND_INDEX_BUFFER,model.take(size_t(numIndices)*4),&indices);
+            projected.clear();
+            for(int i=0;i<count;i++) {
+                bones[i]=model.read<Joint>();
+                if (bones[i].parent>=i) throw std::runtime_error("Invalid joint order");
+                projected.push_back({bones[i].parent,0,0,0,bones[i].name});
+            }
+            for(int i=0;i<clipCount;i++) {
+                unsigned frames=model.read<unsigned>();
+                if(frames<2 || fabsf(model.read<float>()-clips[i].seconds)>.001f)
+                    throw std::runtime_error("Animation length mismatch");
+                tracks[i]={frames,reinterpret_cast<const Sample*>(model.take(size_t(count)*frames*sizeof(Sample)))};
+            }
+        };
+        load(human,ID_MODEL);
+        load(cat,ID_CAT);
         message.clear();
         ready=true;
     }
 
     void poseFrame(const Pose& pose, const Shot& shot, Frame& frame) {
+        auto& [vertices,indices,count,numIndices,bones,tracks,projected]=current();
+        const bool kitten=look==Look::Cat;
         XMMATRIX absolute[jointLimit];
         const float pixels=shot.size/820.f;
         const auto camera=XMMatrixTranslation(0,-410.f,0)*XMMatrixRotationY(shot.yaw)*XMMatrixRotationX(shot.pitch);
@@ -210,8 +221,8 @@ struct Renderer::Impl {
                 if(pose.clip==Clip::Scroll && pose.direction<0) turn=XMMatrixTranspose(turn);
                 turn=turn*XMMatrixRotationY(pose.yaw)*XMMatrixRotationZ(-.084f*pose.lean);
             } else if(point.name=="Head") {
-                sample.scale={headScale,headScale,headScale};
-                turn=turn*XMMatrixRotationRollPitchYaw(pose.pitch*.80f,pose.gazeX*.10f,pose.lean*.038f);
+                if(!kitten) sample.scale={headScale,headScale,headScale};
+                turn=turn*XMMatrixRotationRollPitchYaw(pose.pitch*.80f,kitten?-.51f*std::max(pose.gazeX,0.f):pose.gazeX*.10f,pose.lean*.038f);
             } else if(point.name=="Locks") {
                 // Keep the skirt hem and tail visible under the larger heads.
                 float inv=1.f/headScale;
@@ -240,10 +251,16 @@ struct Renderer::Impl {
                 // Use a point inside the skull. A single eye shifts sideways in
                 // profile and retracts during a blink, carrying its effects away.
                 XMFLOAT3 face;
-                XMStoreFloat3(&face,XMVector3TransformCoord(XMVectorSet(0,90,36,1),absolute[i]*camera));
+                XMStoreFloat3(&face,XMVector3TransformCoord(XMVectorSet(0,kitten?130.f:90.f,36,1),absolute[i]*camera));
                 frame.feature.x=shot.width*.5f+face.x*pixels;
                 frame.feature.y=shot.height*.5f-face.y*pixels;
-            } else if(point.name==(pose.clip==Clip::Left?"Hand.R":"Hand.L")) {
+            } else if(kitten && (point.name=="Pad.R" || point.name=="Pad.L")) {
+                if(pose.clip==Clip::Both) {
+                    frame.feature.z+=point.x*.5f; frame.feature.w+=point.y*.5f;
+                } else if(point.name==(pose.clip==Clip::Left?"Pad.R":"Pad.L")) {
+                    frame.feature.z=point.x; frame.feature.w=point.y;
+                }
+            } else if(!kitten && point.name==(pose.clip==Clip::Left?"Hand.R":"Hand.L")) {
                 frame.feature.z=point.x; frame.feature.w=point.y;
             }
             if(point.name=="Hips")
@@ -263,7 +280,12 @@ struct Renderer::Impl {
             target.create(device.Get(),shot.width,shot.height,ss);
         }
         Frame frame{};
-        poseFrame(pose,shot,frame);
+        Shot view=shot;
+        // The kitten is as deep as it is wide. At high pitch the toes
+        // project below the floor, so pull back smoothly as the camera tips.
+        if(look==Look::Cat)
+            view.size*=.95f-.28f*std::abs(std::sin(shot.pitch));
+        poseFrame(pose,view,frame);
         frame.size.w=float(ss);
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
         ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
@@ -275,14 +297,15 @@ struct Renderer::Impl {
         ctx->ClearRenderTargetView(target.albedo.Get(),clear);
         ctx->ClearDepthStencilView(target.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
         ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
+        auto& model=current();
         const UINT stride=40,offset=0;
         ctx->IASetInputLayout(layout.Get());
-        ctx->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
-        ctx->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R32_UINT,0);
+        ctx->IASetVertexBuffers(0,1,model.vertices.GetAddressOf(),&stride,&offset);
+        ctx->IASetIndexBuffer(model.indices.Get(),DXGI_FORMAT_R32_UINT,0);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->VSSetShader(skin.Get(),nullptr,0);
         ctx->PSSetShader(paint.Get(),nullptr,0);
-        ctx->DrawIndexed(numIndices,0,0);
+        ctx->DrawIndexed(model.numIndices,0,0);
 
         ctx->IASetInputLayout(nullptr);
         ctx->OMSetRenderTargets(1,target.output.GetAddressOf(),nullptr);
@@ -336,7 +359,7 @@ const uint8_t* Renderer::draw(const Pose& pose,const Shot& view) {
         return nullptr;
     }
 }
-const std::vector<JointPoint>& Renderer::joints() const { return self->projected; }
+const std::vector<JointPoint>& Renderer::joints() const { return self->current().projected; }
 const std::wstring& Renderer::error() const { return self->message; }
 bool Renderer::software() const { return self->warp; }
 
@@ -344,4 +367,31 @@ void Renderer::setLook(Look style) { self->look=style; }
 void Renderer::releaseStudioTargets() {
     self->targets[1]=Target{};
     self->targets[2]=Target{};
+}
+
+
+void placeStrike(Companion& pet,const std::vector<JointPoint>& joints,float side,float pixelScale,Region bounds) {
+    const bool previous=pet.previousWeight>pet.strikeWeight;
+    const float weight=previous ? pet.previousWeight : pet.strikeWeight;
+    if(weight<=0) return;
+    const Clip clip=previous ? pet.pose.previous : pet.pose.clip;
+    float x=0,y=0;
+    int count=0;
+    for(const auto& j:joints) {
+        if((j.name=="Pad.R" && clip!=Clip::Right) ||
+           (j.name=="Pad.L" && clip!=Clip::Left)) {
+            x+=j.x; y+=j.y;
+            ++count;
+        }
+    }
+    if(!count) return;
+    // Keep the face visible near monitor edges even if the paw cannot reach.
+    auto place=[&](float origin,float target,float sum,float low,float high) {
+        float center=target+side*.5f-sum*pixelScale/count;
+        float inset=std::min(.31f*side,(high-low)*.5f);
+        center=std::clamp(center,low+inset,std::max(low+inset,high-inset));
+        return origin+(center-origin)*weight;
+    };
+    pet.x=place(pet.x,previous?pet.previousX:pet.strikeX,x,bounds.left,bounds.right);
+    pet.y=place(pet.y,previous?pet.previousY:pet.strikeY,y,bounds.top,bounds.bottom);
 }

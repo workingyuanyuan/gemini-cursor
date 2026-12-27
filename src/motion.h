@@ -3,9 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 
-enum class Look : uint8_t { Mist, Cream, Prism, Paper, Count };
+enum class Look : uint8_t { Mist, Cream, Prism, Paper, Cat, Count };
+constexpr int humanLookCount=int(Look::Cat);
 constexpr int lookCount=int(Look::Count);
-constexpr const wchar_t* lookNames[lookCount]={L"柔光插畫",L"奶霜公仔",L"星彩動畫",L"平塗貼紙"};
+constexpr const wchar_t* lookNames[lookCount]={L"柔光插畫",L"奶霜公仔",L"星彩動畫",L"平塗貼紙",L"星萌貓"};
 
 // Model/clip order in the artist export and the native renderer.
 enum class Clip : uint8_t {
@@ -33,6 +34,16 @@ inline constexpr ClipInfo clips[clipCount] = {
 };
 constexpr const ClipInfo& info(Clip c) { return clips[static_cast<int>(c)]; }
 
+constexpr bool isStrike(Clip c) { return c==Clip::Left || c==Clip::Right || c==Clip::Both; }
+constexpr const wchar_t* clipName(Clip c,Look look) {
+    if(look==Look::Cat && isStrike(c))
+        return c==Clip::Left ? L"左爪拍" : c==Clip::Right ? L"右爪拍" : L"雙爪撲";
+    return info(c).name;
+}
+constexpr float poster(Clip c,Look look) {
+    return look==Look::Cat && isStrike(c) ? .08f/info(c).seconds : info(c).poster;
+}
+
 // Rates are in seconds, angles in radians. x faces screen-right. A phase of 1 is the last frame.
 struct Pose {
     Clip clip=Clip::Idle, previous=Clip::Idle;
@@ -48,10 +59,15 @@ struct Pointer {
     bool pressLeft=false, pressRight=false, pressMiddle=false; // edge since last tick
     int wheel=0; // signed, non-zero on scroll
     bool busy=false;
+    bool rawButtons=false, hasPressPoint=false;
+    float pressX=0,pressY=0;
 };
 struct Companion {
     Pose pose;
     float x=0, y=0; // center of model, physical screen coordinates
     int fps=60;
+    float strikeX=0,strikeY=0,strikeWeight=0;
+    // Ease off the old pad when another strike interrupts its recovery.
+    float previousX=0,previousY=0,previousWeight=0;
     bool entered=false; // transitioned this frame
 };

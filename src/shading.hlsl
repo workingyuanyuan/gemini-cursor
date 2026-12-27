@@ -154,6 +154,7 @@ float4 paintSurface(Fragment f,int style,float height) {
 }
 
 float4 pigment(Fragment f) : SV_Target {
+    if(options.w==4) return float4(f.rgba.rgb,1);
     return paintSurface(f,(int)options.w,size.z);
 }
 
@@ -187,7 +188,19 @@ float4 ink(int2 p) {
     float back=max(max(nearZ.x,nearZ.y),max(nearZ.z,nearZ.w));
     float front=min(min(nearZ.x,nearZ.y),min(nearZ.z,nearZ.w));
     float4 result=0;
-    if(z>=.9999) {
+    if(style==4) {
+        // The flat cat needs only the white outer silhouette.
+        if(z<.9999) result=float4(pigmentMap.Load(int3(p,0)).rgb,1);
+        else {
+            int radius=max(1,(int)round((.024*size.z+.18)*size.w));
+            int a=(int)round(.924*radius),b=(int)round(.383*radius);
+            float4 offAxis=float4(depthAt(p+int2(a,b)),depthAt(p+int2(-a,b)),
+                                  depthAt(p+int2(b,-a)),depthAt(p+int2(-b,-a)));
+            float4 opposite=float4(depthAt(p-int2(a,b)),depthAt(p-int2(-a,b)),
+                                   depthAt(p-int2(b,-a)),depthAt(p-int2(-b,-a)));
+            result=saturate(ringCoverage(p,radius)+dot(1-step(.9999,min(offAxis,opposite)),1));
+        }
+    } else if(z>=.9999) {
         // A softly sampled ivory keyline stays legible on a night wallpaper.
         if(options.x>.5 && style!=3) {
             int grow=clamp((int)round((.0033*size.z+.54)*size.w),1,12);
@@ -281,6 +294,22 @@ float4 finish(float4 frag:SV_POSITION) : SV_Target {
     float2 face=(frag.xy-feature.xy)*(820/size.z);
     float2 hand=(frag.xy-feature.zw)*(820/size.z);
     float f=smoothstep(.06,.25,t)*(1-smoothstep(.64,.96,t));
+    if(options.w==4) {
+        if(id>=7 && id<=9) {
+            // A short pulse outside the paw leaves the solid silhouette intact.
+            float age=t*(id==9?.7:.6)-2./30.;
+            float k=saturate(age/.11);
+            float alpha=smoothstep(-.006,0.,age)*(1-smoothstep(.12,1.,k));
+            float side=id==7?-1:1;
+            float2 q=float2(hand.x*side,hand.y);
+            if(id==9) q.x=abs(q.x)-95;
+            float r=(id==8?116.:95.)+12*k;
+            float pulse=segment(q,float2(r,0),float2(r+21,0),6);
+            pulse=max(pulse,segment(float2(q.x,abs(q.y)),float2(.8,.6)*r,float2(.8,.6)*(r+16),6));
+            over(c,float3(1.,.82,.35),pulse*alpha*(1-c.a));
+        }
+        return c;
+    }
     if(id==7 || id==8 || id==9 || id==10 || id==13) {
         float side=(id==7?-1:1);
         if(id==10) f=1;
