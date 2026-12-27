@@ -1,5 +1,4 @@
 #include "renderer.h"
-#include "follow.h"
 #include <objbase.h>
 #include "export.h"
 #include <cstdio>
@@ -10,55 +9,6 @@
 #include <algorithm>
 #include <cmath>
 #include "make_icon.h"
-
-// Feed the actual follower into the desktop camera. Test projected pads against
-// a latched press after a flick and include the final integer window rounding.
-int contactAudit(Renderer& r) {
-    r.setLook(Look::Cat);
-    int frames=0;
-    float worst=0;
-    for(int dpi:{96,144,192}) for(int size:{80,104,128,160,200}) {
-        const int h=MulDiv(size,dpi,96),side=2*((17*h+19)/20);
-        for(Clip clip:{Clip::Left,Clip::Right,Clip::Both}) {
-            Follow follow;
-            constexpr Region bounds{-2560,-1440,0,0};
-            Pointer p{-1371,-650};
-            p.rawButtons=true;
-            follow.tick(0,p,bounds,float(h),true);
-            p.pressLeft=clip==Clip::Left;
-            p.pressRight=clip==Clip::Right;
-            p.pressMiddle=clip==Clip::Both;
-            auto first=follow.tick(.1,p,bounds,float(h),true);
-            if(!first.entered || first.pose.clip!=clip) return 4;
-            p={-1190,-570};
-            for(double t:{.067,.083,.099}) {
-                auto pet=follow.tick(.1+t,p,bounds,float(h),true);
-                const auto* image=r.draw(pet.pose,{side,side,float(h),0,.055f,true,true});
-                if(!image) return 3;
-                placeStrike(pet,r.joints(),float(side),1.f,bounds);
-                float x=0,y=0;
-                int pads=0;
-                for(const auto& j:r.joints()) {
-                    if((j.name=="Pad.L" && clip!=Clip::Left) ||
-                       (j.name=="Pad.R" && clip!=Clip::Right)) {
-                        x+=j.x; y+=j.y; ++pads;
-                        const int u=int(j.x),v=int(j.y);
-                        if(u<0 || u>=side || v<0 || v>=side) return 5;
-                        auto pixel=image+4*(v*side+u);
-                        if(pixel[3]<240 || pixel[2]<=pixel[1]) return 6;
-                    }
-                }
-                if(pads!=(clip==Clip::Both?2:1)) return 7;
-                float dx=std::round(pet.x)-side/2+x/pads+1371;
-                float dy=std::round(pet.y)-side/2+y/pads+650;
-                worst=std::max(worst,std::hypot(dx,dy));
-                ++frames;
-            }
-        }
-    }
-    printf("%d strike frames, max contact error %.3f px\n",frames,worst);
-    return worst>1.f;
-}
 
 // Exercise the entire raster pipeline, including the transparent fringe.  Check
 // every frame at the UI export rate, and oblique cameras at regular intervals.
@@ -73,7 +23,7 @@ int audit(Renderer& r,int stride) {
             for(int k=0;k<n;k+=stride) {
                 Pose pose;pose.clip=Clip(i);pose.phase=float(k)/n;
                 for(int q=0;q<9;++q) {
-                    if(q && k%(stride*6)!=0 && !(Look(j)==Look::Cat && isStrike(pose.clip))) break;
+                    if(q && k%(stride*6)!=0) break;
                     constexpr float yaw[]={-8,35,-68,110,178,0,-18,-120,156};
                     constexpr float tilt[]={4,30,-18,30,-18,30,30,30,30};
                     constexpr float degree=.01745329252f;
@@ -95,7 +45,7 @@ int audit(Renderer& r,int stride) {
         fflush(stdout);
     }
     printf("%d frames, %d clipped, %d empty, %d non-premultiplied pixels\n",total,clipped,empty,invalid);
-    return clipped||empty||invalid||contactAudit(r);
+    return clipped||empty||invalid;
 }
 
 int wmain(int argc,wchar_t** argv) {
@@ -106,7 +56,6 @@ int wmain(int argc,wchar_t** argv) {
     }
     printf("%s\n",r.software()?"WARP":"Hardware Direct3D 11");
     if(argc<2) return 1;
-    if(!wcscmp(argv[1],L"--contact")) return contactAudit(r);
     if(!wcscmp(argv[1],L"--audit")) return audit(r,argc>2?std::max(1,_wtoi(argv[2])):1);
     if(argc==3 && !wcscmp(argv[1],L"--icon")) return makeIcon(r,argv[2]);
     int clip=argc>2?_wtoi(argv[2]):0;
@@ -118,11 +67,9 @@ int wmain(int argc,wchar_t** argv) {
     const int frames=argc>8?_wtoi(argv[8]):1;
     const bool sticker=argc>9?_wtoi(argv[9])!=0:false;
     if(clip < -2 || clip>=clipCount || w<2 || w>4096 || frames<1) return 2;
-    Look style=Look::Mist;
     if(argc>10) {
         if(_wtoi(argv[10])<0 || _wtoi(argv[10])>=lookCount) return 2;
-        style=Look(_wtoi(argv[10]));
-        r.setLook(style);
+        r.setLook(Look(_wtoi(argv[10])));
     }
     const bool grid=clip==-1;
     const bool tour=clip==-2;
@@ -133,7 +80,7 @@ int wmain(int argc,wchar_t** argv) {
     for(int i=0;i<total;i++) {
         Pose p;
         p.clip=Clip(grid?i:(tour?0:clip));
-        p.phase=grid?poster(p.clip,style):(total==1?phase:float(i)/total);
+        p.phase=grid?info(p.clip).poster:(total==1?phase:float(i)/total);
         Shot s{w,w,h,(angle+(tour?360.f*i/total:0))*.01745329252f,pitch*.01745329252f,sticker,true};
         auto px=r.draw(p,s);
         if(!px) { fwprintf(stderr,L"%ls\n",r.error().c_str());return 1; }

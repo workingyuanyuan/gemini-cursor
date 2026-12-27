@@ -1,14 +1,12 @@
 #include "resource.h"
 #include <winuser.h>
 ID_MODEL RCDATA "gemini.bin"
-ID_CAT RCDATA "cat.bin"
 ID_VERTEX RCDATA "skinVertex.cso"
 ID_PIGMENT RCDATA "pigment.cso"
 ID_CANVAS RCDATA "canvasVertex.cso"
 ID_FINISH RCDATA "finish.cso"
 ID_APP ICON "..\\art\\Gemini.ico"
 ID_CLICK WAVE "..\\art\\click.wav"
-ID_PAT WAVE "..\\art\\pat.wav"
 ID_MEOW WAVE "..\\art\\meow.wav"
 ID_SPIN WAVE "..\\art\\spin.wav"
 

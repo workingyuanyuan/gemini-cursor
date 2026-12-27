@@ -2,15 +2,12 @@
 #include "motion.h"
 #include <array>
 #include <cstddef>
-#include <deque>
 
 class Follow {
 public:
     // Call once per tick with monotonically increasing seconds, target monitor work area,
     // and nominal standing character height in physical pixels. Can reset via Follow{}.
-    Companion tick(double now, const Pointer& p, Region bounds, float height, bool cat=false);
-    // Choose monitor and DPI using the latched press until the pad lifts.
-    bool contactTarget(double now,float& x,float& y) const;
+    Companion tick(double now, const Pointer& p, Region bounds, float height);
 private:
     struct Point { float x=0, y=0; };
     struct Axis {
@@ -24,7 +21,6 @@ private:
         double beganAt=0, farthestAt=0, lastMotionAt=0, firstTurnAt=0;
     };
     struct Gesture { Clip clip; double at; float direction; };
-    struct Strike { Clip clip; Point target; double at; };
 
     void queue(Clip clip, double now, float direction=1);
     void discardLeft(double at);
@@ -42,8 +38,7 @@ private:
     Shake shake_;
     Clip gait_=Clip::Idle;
     std::array<Gesture, 8> pending_{};
-    std::deque<Strike> strikes_;
     std::size_t pendingCount_=0;
     bool initialized_=false, leftHeld_=false, rightHeld_=false, middleHeld_=false;
-    bool cat_=false, dragging_=false, clickRecorded_=false, wheelRecorded_=false;
+    bool dragging_=false, clickRecorded_=false, wheelRecorded_=false;
 };

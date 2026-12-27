@@ -43,7 +43,7 @@ if "%~1"=="showcase" (
 ) else if "%~1"=="studio" (
   cl %CFLAGS% /DGEMINI_TEST ..\tests\capture.cpp ..\src\drawing.cpp ..\src\studio.cpp ..\src\follow.cpp ..\src\renderer.cpp ..\src\export.cpp gemini.res user32.lib /Fe:studio-test.exe /link /incremental:no || exit /b 1
 ) else if "%~1"=="render" (
-  cl %CFLAGS% ..\tests\render.cpp ..\src\follow.cpp ..\src\renderer.cpp ..\src\export.cpp gemini.res /Fe:render.exe /link /incremental:no || exit /b 1
+  cl %CFLAGS% ..\tests\render.cpp ..\src\renderer.cpp ..\src\export.cpp gemini.res /Fe:render.exe /link /incremental:no || exit /b 1
 ) else (
   cl %CFLAGS% ..\src\main.cpp ..\src\desktop.cpp ..\src\studio.cpp ..\src\drawing.cpp ..\src\renderer.cpp ..\src\follow.cpp ..\src\export.cpp gemini.res /Fe:..\dist\GeminiCursor.exe /link /machine:x64 /subsystem:windows /incremental:no || exit /b 1
 )

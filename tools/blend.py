@@ -1,17 +1,13 @@
-"""Run after bake.py with blender -b --factory-startup --python-exit-code 1 -P tools/blend.py.
-
-Append -- cat to create and verify GeminiCat.blend.
-"""
-import argparse
+"""Run after bake.py with blender -b --factory-startup --python-exit-code 1 -P tools/blend.py."""
 from pathlib import Path
 from math import pi
 import runpy
-import sys
 
 import bpy
 from mathutils import Quaternion
 
-ROOT = Path(__file__).resolve().parents[1]
+MODEL = Path(__file__).resolve().parents[1] / 'models' / 'Gemini.glb'
+BLEND = MODEL.with_suffix('.blend')
 FPS = 30
 
 
@@ -29,7 +25,7 @@ def organize(rig):
 
     groups = [
         ('Body', 'THEME04', 'Root Hips Spine Chest Head'),
-        ('Arms', 'THEME03', 'Arm Sleeve Hand Pad'),
+        ('Arms', 'THEME03', 'Arm Sleeve Hand'),
         ('Legs', 'THEME03', 'Thigh Shin Shoe'),
         ('Expression', 'THEME02', 'Eye Iris Lid Smile Mouth Ear'),
         ('Hair', 'THEME06', 'Ahoge Fringe Locks Ends Bun Tress Curl Wave Barrette'),
@@ -37,13 +33,11 @@ def organize(rig):
         ('Tail', 'THEME05', 'Tail'),
     ]
     for label, palette, names in groups:
-        bones = [bone for bone in rig.data.bones if bone.name.split('.')[0] in names.split()]
-        if not bones:
-            continue
         collection = rig.data.collections.new(label)
-        for bone in bones:
-            collection.assign(bone)
-            bone.color.palette = palette
+        for bone in rig.data.bones:
+            if bone.name.split('.')[0] in names.split():
+                collection.assign(bone)
+                bone.color.palette = palette
     assert all(len(b.collections) == 1 for b in rig.data.bones)
 
     # glTF has no tips. Shorten oversized leaf bones without changing
@@ -86,14 +80,14 @@ def workspaces():
                     area.spaces.active.ui_mode = 'ACTION'
 
 
-def build(model):
+def build():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.preferences.filepaths.save_version = 0
     scene = bpy.context.scene
     scene.render.fps = FPS
     scene.view_settings.view_transform = 'Standard'
-    bpy.ops.import_scene.gltf(filepath=str(model), disable_bone_shape=True,
-                              bone_heuristic='TEMPERANCE' if model.stem == 'GeminiCat' else 'FORTUNE')
+    bpy.ops.import_scene.gltf(filepath=str(MODEL), disable_bone_shape=True,
+                              bone_heuristic='FORTUNE')
     rig, = (o for o in scene.objects if o.type == 'ARMATURE')
     bpy.ops.object.select_all(action='DESELECT')
     bpy.context.view_layer.objects.active = rig
@@ -103,16 +97,11 @@ def build(model):
     scene.frame_end = round(rig.animation_data.action.frame_range[1]) - 1
     scene.frame_set(0)
     workspaces()
-    bpy.ops.wm.save_as_mainfile(filepath=str(model.with_suffix('.blend')), compress=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(BLEND), compress=True)
 
 
 if __name__ == '__main__':
     if not bpy.app.background:
         raise RuntimeError('Run this script in background mode (-b).')
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('model', nargs='?', choices=('gemini', 'cat'), default='gemini')
-    args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
-    model = ROOT / 'models' / ('GeminiCat.glb' if args.model == 'cat' else 'Gemini.glb')
-    build(model)
-    check = runpy.run_path(str(ROOT / 'tests' / 'check_blend.py'))['check']
-    check(model)
+    build()
+    runpy.run_path(str(MODEL.parents[1] / 'tests' / 'check_blend.py'), run_name='__main__')

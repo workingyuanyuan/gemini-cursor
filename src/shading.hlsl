@@ -68,9 +68,8 @@ float4 paintSurface(Fragment f,int style,float height) {
     // Restrict the ribbon of reflected light to the face-framing locks.
     // Broad, normal-driven highlights carry the back and side views.
     gleam*=smoothstep(85,142,height)*smoothstep(-48,96,f.rest.z);
-    if(style==4) gleam*=.43;
     float3 sheen=lerp(ice,glow,smoothstep(-70,90,f.rest.x));
-    if(style==0 || style==4) { // Soft illustration, cool shadow and translucent highlights
+    if(style==0) { // Soft illustration, cool shadow and translucent highlights
         if(mat==1 || mat==10) {
             float3 tint=lerp(float3(.49,.42,.78),float3(1.13,1.12,1.08),haze);
             c=c*tint+.039*float3(1.6,1.25,1.5);
@@ -181,7 +180,7 @@ float ringCoverage(int2 p,int radius) {
 float4 ink(int2 p) {
     float z=depthAt(p);
     int style=(int)options.w;
-    float scale=(style==0 || style==4)?.00145:style==1?.0008:style==2?.0020:.0045;
+    float scale=style==0?.00145:style==1?.0008:style==2?.0020:.0045;
     int width=clamp((int)round((scale*size.z+.225)*size.w),1,12);
     float4 nearZ=float4(depthAt(p+int2(width,0)),depthAt(p-int2(width,0)),
                         depthAt(p+int2(0,width)),depthAt(p-int2(0,width)));
@@ -217,7 +216,7 @@ float4 ink(int2 p) {
     if (mat==6 || mat==7 || mat==8) intensity=0;
     if (back>.9999) { intensity=.91; contour=1.; }
     else if (mat==2 && front<z-.01) intensity=.2;
-    if(style==0 || style==4) {
+    if(style==0) {
         purple=lerp(purple,c*.43,.46);
         intensity*=back>.9999?.84:.51;
         // A four-way edge stencil alone thins out on a diagonal. Resolve
@@ -282,29 +281,7 @@ float4 finish(float4 frag:SV_POSITION) : SV_Target {
     float2 face=(frag.xy-feature.xy)*(820/size.z);
     float2 hand=(frag.xy-feature.zw)*(820/size.z);
     float f=smoothstep(.06,.25,t)*(1-smoothstep(.64,.96,t));
-    if(options.w==4 && id>=7 && id<=9) {
-        // The pad makes contact on the second 30 Hz sample and pins through the third.
-        float age=t*(id==9?.7:.6)-2./30.;
-        float k=saturate(age/.115);
-        float strength=smoothstep(-.008,0.,age)*(1-smoothstep(.12,1.,k));
-        // Keep the burst compact in profile where the pad is near the frame edge.
-        float2 room=min(feature.zw,size.xy-feature.zw)*820/size.z;
-        float fit=saturate((min(room.x,room.y)-12.)/(id==9?294.:223.));
-        strength*=smoothstep(.21,.53,fit);
-        hand/=max(.15,fit);
-        float radius=(id==9?184.:111.)+54.*k;
-        float dist=length(hand);
-        float ring=1-smoothstep(2.,8.,abs(dist-radius));
-        over(c,float3(.70,.93,1.),ring*strength*.72);
-        [unroll] for(int i=0;i<8;i++) {
-            float a=.28+i*.785398;
-            float2 dir=float2(cos(a),sin(a));
-            float ray=segment(hand,dir*(radius+9),dir*(radius+22+22*(i%2)),5.);
-            over(c,float3(1.,.90,.61),strength*ray);
-        }
-        sparkle(c,hand-float2(radius,-69.),32.,strength);
-        sparkle(c,hand+float2(radius,-48.),23.,strength);
-    } else if(id==7 || id==8 || id==9 || id==10 || id==13) {
+    if(id==7 || id==8 || id==9 || id==10 || id==13) {
         float side=(id==7?-1:1);
         if(id==10) f=1;
         float2 q=hand-float2(side*44,-29+9*sin(wave));

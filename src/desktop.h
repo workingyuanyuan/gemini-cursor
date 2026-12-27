@@ -8,15 +8,14 @@ inline constexpr int openStudioCommand=1001;
 
 struct Preferences {
     int height=128; // DIPs, available sizes 80, 104, 128, 160, 200
-    Look look=Look::Cat;
+    Look look=Look::Cream;
     bool visible=true, sound=false, hideFullscreen=true;
 };
 
 struct DesktopServices {
     // Caller owns pixels until the next draw. Square output, top-down premultiplied BGRA8,
     // side x side pixels. The model is centered and standing height = height.
-    // Draw may adjust the companion's screen position using the projected joints.
-    std::function<const uint8_t*(Companion&,int side,int height,Region bounds)> draw;
+    std::function<const uint8_t*(const Pose&,int side,int height)> draw;
     std::function<void()> showStudio;
     std::function<bool()> inStudio; // true while using the studio
     std::function<void(Clip)> cue;

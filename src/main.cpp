@@ -52,15 +52,15 @@ struct Settings {
     }
 };
 
-void chime(HINSTANCE module, Clip clip, bool cat) {
+void chime(HINSTANCE module, Clip clip) {
     int cue=0;
     switch(clip) {
-    case Clip::Left:case Clip::Right:case Clip::Both:cue=cat?ID_PAT:ID_CLICK;break;
+    case Clip::Left:case Clip::Right:case Clip::Both:cue=ID_CLICK;break;
     case Clip::Spin:case Clip::Tumble:case Clip::Scroll:cue=ID_SPIN;break;
     case Clip::Meow:cue=ID_MEOW;break;
     default:return;
     }
-    // Restart the click sample on each cat strike so its peak follows the paw.
+    // A double click upgrades the tap to a meow, even when the tap is still playing.
     PlaySoundW(MAKEINTRESOURCEW(cue),module,SND_RESOURCE|SND_ASYNC|SND_NODEFAULT|
                (cue==ID_CLICK ? SND_NOSTOP : 0));
 }
@@ -83,17 +83,14 @@ int run(HINSTANCE module,bool openStudio) {
         if(!prefs.sound) PlaySoundW(nullptr,nullptr,0);
         studio.update(); pet.refresh();
     };
-    auto sound=[&](Clip clip) { if(prefs.sound) chime(module,clip,prefs.look==Look::Cat); };
+    auto sound=[&](Clip clip) { if(prefs.sound) chime(module,clip); };
     if(!studio.init(module,icon,gpu,prefs,changed,sound)) {
         MessageBoxW(nullptr,L"無法啟動 Direct2D 工作室。",appName,MB_ICONERROR);
         return 3;
     }
     DesktopServices services;
-    services.draw=[&](Companion& pet,int side,int height,Region bounds) {
-        const auto* frame=gpu.draw(pet.pose,{side,side,float(height),0,.055f,true,true});
-        if(frame && prefs.look==Look::Cat)
-            placeStrike(pet,gpu.joints(),float(side),1.f,bounds);
-        return frame;
+    services.draw=[&](const Pose& p,int side,int height) {
+        return gpu.draw(p,{side,side,float(height),0,.055f,true,true});
     };
     services.showStudio=[&]{studio.show();};
     services.inStudio=[&]{return studio.containsPointer();};

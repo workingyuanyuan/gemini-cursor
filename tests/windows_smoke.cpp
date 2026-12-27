@@ -65,11 +65,7 @@ int side(HWND h) {
 void checkResources(const wchar_t* exe) {
     HMODULE m=LoadLibraryExW(exe,nullptr,LOAD_LIBRARY_AS_DATAFILE);
     check(m!=nullptr,"Embedded resources");
-    auto cat=FindResourceW(m,MAKEINTRESOURCEW(ID_CAT),RT_RCDATA);
-    check(cat&&SizeofResource(m,cat)>20,"Cat model resource");
-    auto model=static_cast<const char*>(LockResource(LoadResource(m,cat)));
-    check(model&&!memcmp(model,"GMC2",4),"Cat model header");
-    for(int id:{ID_CLICK,ID_MEOW,ID_SPIN,ID_PAT}) {
+    for(int id:{ID_CLICK,ID_MEOW,ID_SPIN}) {
         auto res=FindResourceW(m,MAKEINTRESOURCEW(id),L"WAVE");
         check(res&&SizeofResource(m,res)>44,"Sound resource");
         auto data=static_cast<const char*>(LockResource(LoadResource(m,res)));
@@ -125,7 +121,7 @@ void smoke(const wchar_t* exe) {
             until([&]{return side(pet)==2*((17*MulDiv(height,GetDpiForWindow(pet),96)+19)/20);},"Desktop size change");
             check(prefs.read(L"Size")==height,"Size preference");
         }
-        check(prefs.read(L"Style")==int(Look::Cat),"Cat on first launch");
+        check(prefs.read(L"Style")==int(Look::Cream),"Cream on first launch");
         send(pet,WM_COMMAND,1002);
         until([&]{return !IsWindowVisible(pet);},"Hide pet");
         send(pet,WM_COMMAND,1002);
@@ -134,7 +130,7 @@ void smoke(const wchar_t* exe) {
             send(pet,WM_COMMAND,1010+i);
             check(prefs.read(L"Style")==i,"Tray style selection");
         }
-        printf("5 sizes / hide, show / %d tray styles / settings saved\n",lookCount);
+        printf("5 sizes / hide, show / 4 tray styles / settings saved\n");
     } else printf("Existing settings directory: skipped settings edits\n");
     auto open=[&]() {
         Process other(exe,L"--studio");
@@ -150,6 +146,7 @@ void smoke(const wchar_t* exe) {
             send(studio,WM_KEYDOWN,'1'+i);
             check(prefs.read(L"Style")==i,"Studio style shortcut");
         }
+        send(studio,WM_KEYDOWN,'1');
     }
     for(int key:{VK_SPACE,VK_RIGHT,VK_DOWN,int('B'),int('P'),VK_ESCAPE,int('R')})
         send(studio,WM_KEYDOWN,key);

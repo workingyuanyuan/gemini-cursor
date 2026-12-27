@@ -7,8 +7,6 @@
 namespace {
 constexpr double sitAfter=4, dozeAfter=12, sleepAfter=22;
 constexpr double doubleClickWindow=.38, wheelBurstWindow=.22;
-constexpr double strikeWindup=.022, strikeImpact=4./60, strikeHold=.10, strikeRelease=.24;
-constexpr double maxStrikeAge=.23;
 constexpr float pointerClearanceX=.48f, pointerClearanceY=.56f;
 
 float easing(float elapsed, float timeConstant) {
@@ -23,11 +21,6 @@ bool oneShot(Clip clip) {
     default:
         return false;
     }
-}
-
-float smoothStep(double progress) {
-    const float t=static_cast<float>(std::clamp(progress, 0., 1.));
-    return t*t*(3.f-2.f*t);
 }
 
 float phaseAt(Clip clip, double age) {
@@ -110,8 +103,6 @@ int Follow::Axis::choose(double now, float negativeRoom, float positiveRoom, flo
 }
 
 void Follow::queue(Clip clip, double now, float direction) {
-    if (cat_)
-        pendingCount_=0;
     if (clip==Clip::Scroll && pendingCount_>0 && pending_[pendingCount_-1].clip==Clip::Scroll) {
         pending_[pendingCount_-1]={clip, now, direction};
         return;
@@ -198,26 +189,7 @@ void Follow::enter(Clip clip, double now, float direction) {
     companion_.entered=true;
 }
 
-bool Follow::contactTarget(double now,float& x,float& y) const {
-    if(!cat_) return false;
-    if(isStrike(companion_.pose.clip) && now<clipAt_+strikeHold) {
-        x=companion_.strikeX;
-        y=companion_.strikeY;
-        return true;
-    }
-    for(const auto& strike:strikes_) {
-        if(now-strike.at>maxStrikeAge) continue;
-        x=strike.target.x;
-        y=strike.target.y;
-        return true;
-    }
-    return false;
-}
-
-Companion Follow::tick(double now, const Pointer& p, Region bounds, float height, bool cat) {
-    if (initialized_ && cat!=cat_)
-        *this=Follow{};
-    cat_=cat;
+Companion Follow::tick(double now, const Pointer& p, Region bounds, float height) {
     height=std::max(1.f, height);
     bounds.right=std::max(bounds.left, bounds.right);
     bounds.bottom=std::max(bounds.top, bounds.bottom);
@@ -242,10 +214,9 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     if (moved)
         movedAt_=now;
 
-    const bool synthesizePress=!cat || !p.rawButtons;
-    const bool pressLeft=p.pressLeft || (synthesizePress && p.left && !leftHeld_);
-    const bool pressRight=p.pressRight || (synthesizePress && p.right && !rightHeld_);
-    const bool pressMiddle=p.pressMiddle || (synthesizePress && p.middle && !middleHeld_);
+    const bool pressLeft=p.pressLeft || (p.left && !leftHeld_);
+    const bool pressRight=p.pressRight || (p.right && !rightHeld_);
+    const bool pressMiddle=p.pressMiddle || (p.middle && !middleHeld_);
     const bool active=moved || pressLeft || pressRight || pressMiddle || p.left || p.right || p.middle ||
                       p.wheel!=0 || p.busy;
     if (active)
@@ -256,8 +227,6 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         height_=height;
         velocity_={};
         horizontal_=vertical_={};
-        if (cat)
-            vertical_.side=-1;
         shake_={};
         if (!first)
             clickRecorded_=false;
@@ -271,20 +240,10 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         velocity_.y+=(vy-velocity_.y)*amount;
     }
 
-    const Point pressPoint=cat && p.hasPressPoint ? Point{p.pressX, p.pressY} : Point{p.x, p.y};
-    if (pressLeft || (cat && p.left && !leftHeld_)) {
-        leftOrigin_=pressPoint;
+    if (pressLeft) {
+        leftOrigin_={p.x, p.y};
         leftDownAt_=now;
         dragging_=false;
-    }
-    if (cat) {
-        // Preserve short button chords while preventing a long replay backlog.
-        while (!strikes_.empty() && now-strikes_.front().at>maxStrikeAge)
-            strikes_.pop_front();
-        if (pressLeft) strikes_.push_back({Clip::Left,pressPoint,now});
-        if (pressRight) strikes_.push_back({Clip::Right,pressPoint,now});
-        if (pressMiddle) strikes_.push_back({Clip::Both,pressPoint,now});
-    } else if (pressLeft) {
         if (clickRecorded_ && now-lastClickAt_<=doubleClickWindow &&
             std::hypot(p.x-lastClick_.x, p.y-lastClick_.y)<=std::max(5.f, .09f*height)) {
             discardLeft(lastClickAt_);
@@ -297,9 +256,9 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
             clickRecorded_=true;
         }
     }
-    if (!cat && pressRight)
+    if (pressRight)
         queue(Clip::Right, now);
-    if (!cat && pressMiddle)
+    if (pressMiddle)
         queue(Clip::Both, now);
     if (p.wheel!=0) {
         const float direction=p.wheel>0 ? 1.f : -1.f;
@@ -315,8 +274,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     if (dragStarted) {
         dragging_=true;
         clickRecorded_=false;
-        if (!cat)
-            discardLeft(leftDownAt_);
+        discardLeft(leftDownAt_);
     }
     if (!p.left)
         dragging_=false;
@@ -347,24 +305,14 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     companion_.entered=false;
     const double inactive=now-activeAt_;
     const double age=now-clipAt_;
-    const bool striking=cat && isStrike(pose.clip);
     const bool doubleClick=pose.clip==Clip::Left && pendingCount_>0 && pending_[0].clip==Clip::Meow;
-    if (!strikes_.empty() && (!striking || now>=clipAt_+strikeHold)) {
-        companion_.previousX=companion_.strikeX;
-        companion_.previousY=companion_.strikeY;
-        enter(strikes_.front().clip, now);
-        companion_.strikeX=strikes_.front().target.x;
-        companion_.strikeY=strikes_.front().target.y;
-        strikes_.pop_front();
-        pendingCount_=0;
-    } else if (active && (pose.clip==Clip::Sleep || pose.clip==Clip::Doze)) {
+    if (active && (pose.clip==Clip::Sleep || pose.clip==Clip::Doze)) {
         enter(Clip::Wake, now);
     } else if (!oneShot(pose.clip) || age>=info(pose.clip).seconds || doubleClick ||
-               (!cat && dragStarted && pose.clip==Clip::Left) ||
-               (striking && dragging_ && age>=strikeRelease)) {
+               (dragStarted && pose.clip==Clip::Left)) {
         const auto end=pending_.begin()+pendingCount_;
         pendingCount_=static_cast<std::size_t>(std::remove_if(pending_.begin(), end,
-            [now, cat](const Gesture& gesture) { return now-gesture.at>(cat ? .35 : 2.65); })-pending_.begin());
+            [now](const Gesture& gesture) { return now-gesture.at>2.65; })-pending_.begin());
         if (pendingCount_>0) {
             const Gesture next=pending_[0];
             std::move(pending_.begin()+1, pending_.begin()+pendingCount_, pending_.begin());
@@ -387,22 +335,11 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         }
     }
 
-    while (strikes_.size()>2)
-        strikes_.pop_front();
     const double clipAge=now-clipAt_;
     pose.phase=phaseAt(pose.clip, clipAge);
     pose.previousPhase=phaseAt(pose.previous, now-previousAt_);
-    const bool catStrike=cat && isStrike(pose.clip);
-    const float blendTime=catStrike ? .025f : oneShot(pose.clip) ? .10f : .17f;
-    pose.blend=pose.clip==pose.previous && clipAt_==previousAt_ ? 1.f : smoothStep(clipAge/blendTime);
-
-    companion_.previousWeight=catStrike && isStrike(pose.previous)
-        ? (1.f-pose.blend)*(1.f-smoothStep((now-previousAt_-strikeHold)/(strikeRelease-strikeHold))) : 0.f;
-    const float anchor=catStrike ? 1.f-smoothStep((clipAge-strikeHold)/(strikeRelease-strikeHold)) : 0.f;
-    companion_.strikeWeight=anchor*smoothStep((clipAge-strikeWindup)/(strikeImpact-strikeWindup));
-    const Point target{aim_.x+(companion_.strikeX-aim_.x)*anchor,
-                       aim_.y+(companion_.strikeY-aim_.y)*anchor};
-    const Point pointer{p.x+(companion_.strikeX-p.x)*anchor, p.y+(companion_.strikeY-p.y)*anchor};
+    const float blend=std::clamp(static_cast<float>(clipAge)/(oneShot(pose.clip) ? .10f : .17f), 0.f, 1.f);
+    pose.blend=pose.clip==pose.previous && clipAt_==previousAt_ ? 1.f : blend*blend*(3.f-2.f*blend);
 
     // The sideways roll and larger Paper silhouette extend beyond the upright
     // figure. Leave room up front so entering a gesture never pops it inward.
@@ -411,36 +348,35 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     const Region range{bounds.left+insetX, bounds.top+insetY,
                        std::max(bounds.left+insetX, bounds.right-insetX),
                        std::max(bounds.top+insetY, bounds.bottom-insetY)};
-    const float offsetX=(cat ? .50f : .62f)*height, offsetY=(cat ? .30f : .62f)*height;
+    const float offsetX=.62f*height, offsetY=.62f*height;
     const float speedX=std::abs(velocity_.x), speedY=std::abs(velocity_.y);
-    const int preferX=anchor<1.f && speedX>.85f*height && speedX>=.68f*speedY ? (velocity_.x>0 ? -1 : 1) : 0;
-    const int preferY=cat ? -1 :
-        (speedY>1.20f*height && speedY>=.90f*speedX ? (velocity_.y>0 ? -1 : 1) : 0);
-    const int sideX=horizontal_.choose(now, target.x-range.left, range.right-target.x, offsetX, height, preferX);
-    const int sideY=vertical_.choose(now, target.y-range.top, range.bottom-target.y, offsetY, height, preferY);
-    float goalX=std::clamp(target.x+(sideX>0 ? offsetX : -offsetX), range.left, range.right);
-    float goalY=std::clamp(target.y+(sideY>0 ? offsetY : -offsetY), range.top, range.bottom);
-    clearPointer(goalX, goalY, pointer.x, pointer.y, goalX, goalY, range, height);
+    const int preferX=speedX>.85f*height && speedX>=.68f*speedY ? (velocity_.x>0 ? -1 : 1) : 0;
+    const int preferY=speedY>1.20f*height && speedY>=.90f*speedX ? (velocity_.y>0 ? -1 : 1) : 0;
+    const int sideX=horizontal_.choose(now, aim_.x-range.left, range.right-aim_.x, offsetX, height, preferX);
+    const int sideY=vertical_.choose(now, aim_.y-range.top, range.bottom-aim_.y, offsetY, height, preferY);
+    float goalX=std::clamp(aim_.x+(sideX>0 ? offsetX : -offsetX), range.left, range.right);
+    float goalY=std::clamp(aim_.y+(sideY>0 ? offsetY : -offsetY), range.top, range.bottom);
+    clearPointer(goalX, goalY, p.x, p.y, goalX, goalY, range, height);
 
     // Use the other axis to get around the pointer when the final position only clears it on one axis.
     const float clearX=pointerClearanceX*height, clearY=pointerClearanceY*height;
-    const float offsetFromPointerX=goalX-pointer.x, offsetFromPointerY=goalY-pointer.y;
+    const float offsetFromPointerX=goalX-p.x, offsetFromPointerY=goalY-p.y;
     if (!snap && std::abs(offsetFromPointerX)>=clearX && std::abs(offsetFromPointerY)<clearY &&
-        (companion_.x-pointer.x)*(offsetFromPointerX>0 ? 1.f : -1.f)<clearX) {
-        goalY=aroundPointer(companion_.y, goalY, pointer.y, clearY, range.top, range.bottom);
+        (companion_.x-p.x)*(offsetFromPointerX>0 ? 1.f : -1.f)<clearX) {
+        goalY=aroundPointer(companion_.y, goalY, p.y, clearY, range.top, range.bottom);
     } else if (!snap && std::abs(offsetFromPointerY)>=clearY && std::abs(offsetFromPointerX)<clearX &&
-               (companion_.y-pointer.y)*(offsetFromPointerY>0 ? 1.f : -1.f)<clearY) {
-        goalX=aroundPointer(companion_.x, goalX, pointer.x, clearX, range.left, range.right);
+               (companion_.y-p.y)*(offsetFromPointerY>0 ? 1.f : -1.f)<clearY) {
+        goalX=aroundPointer(companion_.x, goalX, p.x, clearX, range.left, range.right);
     }
     const float distance=std::hypot(goalX-companion_.x, goalY-companion_.y);
     const float follow=snap ? 1.f : easing(elapsed, distance>1.6f*height ? .060f : .12f);
     companion_.x=std::clamp(companion_.x+(goalX-companion_.x)*follow, range.left, range.right);
     companion_.y=std::clamp(companion_.y+(goalY-companion_.y)*follow, range.top, range.bottom);
-    clearPointer(companion_.x, companion_.y, pointer.x, pointer.y, goalX, goalY, range, height);
+    clearPointer(companion_.x, companion_.y, p.x, p.y, goalX, goalY, range, height);
 
     const float attention=pose.clip==Clip::Sleep ? .12f : pose.clip==Clip::Doze ? .45f : 1.f;
-    const float gx=attention*std::clamp((target.x-companion_.x)/(.75f*height), -1.f, 1.f);
-    const float gy=attention*std::clamp((target.y-companion_.y)/(.85f*height), -1.f, 1.f);
+    const float gx=attention*std::clamp((aim_.x-companion_.x)/(.75f*height), -1.f, 1.f);
+    const float gy=attention*std::clamp((aim_.y-companion_.y)/(.85f*height), -1.f, 1.f);
     const float turn=snap ? 1.f : easing(elapsed, .11f);
     pose.gazeX+=(gx-pose.gazeX)*turn;
     pose.gazeY+=(gy-pose.gazeY)*turn;

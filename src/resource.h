@@ -7,5 +7,3 @@
 #define ID_CLICK 107
 #define ID_MEOW 108
 #define ID_SPIN 109
-#define ID_CAT 110
-#define ID_PAT 111

@@ -203,7 +203,7 @@ struct Studio::State {
     void wardrobe(Canvas& g) {
         // This menu uses the actual runtime shaders, even if a different look
         // is active in the desktop window. Restore it before handing control back.
-        auto panel=box(220,56,117+101*(lookCount-1),171);
+        auto panel=box(220,56,422,171);
         hotspot(closePalette,box(0,52,W,H-52));
         for(int i=6;i>=1;i--)
             g.rect({panel.left-i,panel.top+5-i,panel.right+i,panel.bottom+6+i},color(0x241949,.012f),18.f+i);
@@ -251,14 +251,14 @@ struct Studio::State {
             }
             const float diameter=std::min((tileH-25)*1.06f,tileW+3);
             if(!thumbnails[i]) {
-                Pose p; p.clip=key; p.phase=poster(key,prefs->look);
+                Pose p; p.clip=key; p.phase=clips[i].poster;
                 const float view=key==Clip::Run?-.62f:key==Clip::Walk?.46f:key==Clip::Drag?-.43f:-.09f;
                 const auto* px=renderer->draw(p,{176,176,144,view,.06f,false,true});
                 thumbnails[i]=g.bitmap(px,176,176);
             }
             float cy=y+(tileH-20)*.50f+(key>=Clip::Sit&&key<=Clip::Sleep?-5:0);
             g.image(thumbnails[i].Get(),box(midX(tile)-diameter/2,cy-diameter/2,diameter,diameter));
-            g.text(clipName(key,prefs->look),box(x+1,y+tileH-29,tileW-2,24),13.5f,color(current?accent:0x45445f),current?700:500,true);
+            g.text(info(key).name,box(x+1,y+tileH-29,tileW-2,24),13.5f,color(current?accent:0x45445f),current?700:500,true);
         }
     }
 
@@ -313,8 +313,6 @@ struct Studio::State {
         }
     }
 
-    Region playBounds() const { return {stage.left+9,stage.top+12,stage.right-9,stage.bottom-29}; }
-
     void renderModel(Canvas& g) {
         float h=stage.bottom-stage.top,w=stage.right-stage.left;
         float side=std::min(h,w),diameter=.76f*side*zoom;
@@ -345,11 +343,6 @@ struct Studio::State {
             stagePixels=resolution;
             stageBitmap=g.bitmap(px,resolution,resolution);
         } else stageBitmap->CopyFromMemory(nullptr,px,resolution*4);
-        if(inPlay && !demo && prefs->look==Look::Cat) {
-            auto displayed=pet;
-            placeStrike(displayed,renderer->joints(),side,step,playBounds());
-            cx=displayed.x; cy=displayed.y;
-        }
         auto dest=box(cx-side*.5f,cy-side*.5f,side,side);
         g.rt->PushAxisAlignedClip(inset(stage,6),D2D1_ANTIALIAS_MODE_ALIASED);
         g.image(stageBitmap.Get(),dest,showBones?.64f:1.f);
@@ -365,14 +358,13 @@ struct Studio::State {
         hotspot(orbit,stage);
         renderModel(g);
         const Clip shown=inPlay?demo.value_or(pet.pose.clip):selected;
-        const auto name=clipName(shown,prefs->look);
-        auto label=inPlay?L"游標試玩":name;
+        auto label=inPlay?L"游標試玩":info(shown).name;
         g.text(label,box(x+25,top+20,172,36),24,mainColor,700);
         if(inPlay) {
             auto notice=box(midX(stage)-61,bottom-52,122,32);
             g.rect(notice,color(dark?0x19162f:0xffffff,.89f),16);
             g.dot(notice.left+20,midY(notice),4,color(0x50b998));
-            g.text(name,box(notice.left+21,notice.top,93,32),14,mainColor,700,true);
+            g.text(info(shown).name,box(notice.left+21,notice.top,93,32),14,mainColor,700,true);
         }
         auto tool=[&](int id,Rect r,bool active=false) {
             hotspot(id,r);
@@ -504,7 +496,7 @@ struct Studio::State {
             auto id=thumb+int(key);
             hotspot(id,r);
             if(hovered(id) || demo==key) g.rect(r,color(0xeeeaff),11);
-            g.text(clipName(key,prefs->look),r,14,color(hovered(id)||demo==key?accent:gray),700,true);
+            g.text(info(key).name,r,14,color(hovered(id)||demo==key?accent:gray),700,true);
         }
     }
 
@@ -541,7 +533,6 @@ struct Studio::State {
     }
 
     bool exportFrames(const wchar_t* name, bool sheet) {
-        renderer->setLook(prefs->look);
         const int n=sheet?int(frameCount(selected)):1;
         const int columns=std::min(n,10), rows=(n+columns-1)/columns;
         const int side=sheet?256:1200;
@@ -560,7 +551,7 @@ struct Studio::State {
     }
     void save(bool sheet) {
         wchar_t file[32768];
-        swprintf_s(file,L"Gemini-%ls%ls.png",clipName(selected,prefs->look),sheet?L"-序列":L"");
+        swprintf_s(file,L"Gemini-%ls%ls.png",info(selected).name,sheet?L"-序列":L"");
         OPENFILENAMEW dialog{};
         dialog.lStructSize=sizeof(dialog); dialog.hwndOwner=hwnd;
         dialog.lpstrFilter=L"PNG 圖片 (*.png)\0*.png\0";
@@ -604,9 +595,9 @@ struct Studio::State {
             changed();
         }
     }
-    void sound(Clip key,bool repeat=false) {
+    void sound(Clip key) {
         double now=clockTime();
-        if(prefs->sound && (repeat || now>lastSound+.16)) { cue(key); lastSound=now; }
+        if(prefs->sound && now>lastSound+.16) { cue(key); lastSound=now; }
     }
     void changePage(bool toPlay) {
         if(inPlay==toPlay) return;
@@ -693,13 +684,12 @@ struct Studio::State {
         invalidate();
     }
     void updatePlay(double now) {
-        const bool cat=prefs->look==Look::Cat;
+        const float insetX=stage.left+9,insetY=stage.top+12;
         auto previous=pet.pose.clip;
-        pet=experiment.tick(now,probe,playBounds(),float(demoHeight),cat);
+        pet=experiment.tick(now,probe,{insetX,insetY,stage.right-9,stage.bottom-29},float(demoHeight));
         if(demo && now-demoAt>info(*demo).seconds) demo.reset();
-        if(!demo && pet.entered && (cat || previous!=pet.pose.clip)) sound(pet.pose.clip,cat);
+        if(!demo && pet.entered && previous!=pet.pose.clip) sound(pet.pose.clip);
         probe.pressLeft=probe.pressRight=probe.pressMiddle=false;
-        probe.hasPressPoint=false;
         probe.wheel=0;
     }
     void tick() {
@@ -742,17 +732,9 @@ struct Studio::State {
             probe.left=(wp&MK_LBUTTON)!=0;
             probe.middle=(wp&MK_MBUTTON)!=0;
             probe.right=(wp&MK_RBUTTON)!=0;
-            const bool pressLeft=msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK;
-            const bool pressRight=msg==WM_RBUTTONDOWN || msg==WM_RBUTTONDBLCLK;
-            const bool pressMiddle=msg==WM_MBUTTONDOWN || msg==WM_MBUTTONDBLCLK;
-            probe.pressLeft|=pressLeft;
-            probe.pressRight|=pressRight;
-            probe.pressMiddle|=pressMiddle;
-            if(prefs->look==Look::Cat && (pressLeft || pressRight || pressMiddle)) {
-                probe.hasPressPoint=true;
-                probe.pressX=probe.x;
-                probe.pressY=probe.y;
-            }
+            probe.pressLeft|=msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK;
+            probe.pressRight|=msg==WM_RBUTTONDOWN || msg==WM_RBUTTONDBLCLK;
+            probe.pressMiddle|=msg==WM_MBUTTONDOWN || msg==WM_MBUTTONDBLCLK;
             if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) probe.wheel=GET_WHEEL_DELTA_WPARAM(wp);
         }
         if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK) {
@@ -781,7 +763,7 @@ struct Studio::State {
         }
     }
     void key(WPARAM vk) {
-        if(vk>='1' && vk<WPARAM('1'+lookCount)) { invoke(chooseLook+int(vk-'1'));return; }
+        if(vk>='1' && vk<='4') { invoke(chooseLook+int(vk-'1'));return; }
         if(paletteOpen && vk==VK_ESCAPE) { paletteOpen=false;invalidate();return; }
         if(vk==VK_TAB) {
             auto it=std::find_if(hit.begin(),hit.end(),[&](const RegionHit& h) { return h.id==focus; });
@@ -996,7 +978,7 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
     s.showBones=mode==1;
     s.paletteOpen=mode==4;
     if(mode>=5&&mode<5+lookCount) s.prefs->look=Look(mode-5);
-    if(mode==10 || mode==11) return s.exportFrames(filename,mode==11);
+    if(mode==9 || mode==10) return s.exportFrames(filename,mode==10);
     s.measure(w,h,float(magnification));
     if(s.inPlay) {
         s.probe={s.W*.38f,s.H*.36f};

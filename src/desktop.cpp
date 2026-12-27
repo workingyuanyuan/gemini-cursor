@@ -225,17 +225,6 @@ struct Desktop::State {
         pending.pressMiddle |= (buttons & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0;
         if (buttons & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL))
             pending.wheel = static_cast<SHORT>(mouse.usButtonData);
-        constexpr USHORT pressMask = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
-                                     RI_MOUSE_MIDDLE_BUTTON_DOWN;
-        if (prefs->look == Look::Cat && (buttons & pressMask)) {
-            // The queued mouse message still has the press position after a cursor flick.
-            const DWORD position = GetMessagePos();
-            pending.hasPressPoint = true;
-            pending.pressX = float(GET_X_LPARAM(position));
-            pending.pressY = float(GET_Y_LPARAM(position));
-            tick();
-            return;
-        }
         if (interval > activeMs && (buttons || mouse.lLastX || mouse.lLastY))
             schedule(activeMs);
     }
@@ -274,19 +263,13 @@ struct Desktop::State {
         if (!trayAdded && now >= nextTray) addTray();
         if (!prefs->visible || locked) return pause(1000);
         POINT pos{};
-        if (!GetCursorPos(&pos)) return pause(220);
-        POINT target=pos;
-        float tx=pending.pressX, ty=pending.pressY;
-        if (prefs->look==Look::Cat && (follow.contactTarget(now,tx,ty) || pending.hasPressPoint))
-            target={std::lround(tx),std::lround(ty)};
-        if (!updateMonitor(target) || blocked(now)) return pause(220);
+        if (!GetCursorPos(&pos) || !updateMonitor(pos) || blocked(now)) return pause(220);
         if (service.inStudio()) return pause(50);
 
         Pointer p = std::exchange(pending, Pointer{});
         p.x = float(pos.x);
         p.y = float(pos.y);
-        p.rawButtons = true;
-        // Raw edges and these virtual keys both use physical buttons, including on swapped mice.
+        // Sample holds independently so a missed release cannot leave a stale drag.
         p.left = GetAsyncKeyState(VK_LBUTTON) < 0;
         p.right = GetAsyncKeyState(VK_RBUTTON) < 0;
         p.middle = GetAsyncKeyState(VK_MBUTTON) < 0;
@@ -299,18 +282,15 @@ struct Desktop::State {
         Region bounds{float(work.left), float(work.top), float(work.right), float(work.bottom)};
         const int height = MulDiv(prefs->height, int(dpi), 96);
         const int side = 2 * ((17 * height + 19) / 20);
-        const bool cat = prefs->look == Look::Cat;
-        Companion pet = follow.tick(now, p, bounds, float(height), cat);
+        Companion pet = follow.tick(now, p, bounds, float(height));
         if (!surface.resize(side)) return pause(500);
-        const bool cue = pet.entered && prefs->sound;
-        if (cat && cue) service.cue(pet.pose.clip);
-        const auto* frame = service.draw(pet, side, height, bounds);
+        const auto* frame = service.draw(pet.pose, side, height);
         if (!frame || !surface.present(hwnd, pet, frame)) return pause(500);
         if (!shown) {
             shown = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                                  SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) != FALSE;
         }
-        if (!cat && cue) service.cue(pet.pose.clip);
+        if (pet.entered && prefs->sound) service.cue(pet.pose.clip);
         schedule(UINT(1000 / std::clamp(pet.fps, 1, 60) - 1));
     }
 

@@ -30,6 +30,3 @@ private:
     struct Impl;
     std::unique_ptr<Impl> self;
 };
-
-// Translate the rendered overlay, keeping the pressed paw on the captured point.
-void placeStrike(Companion& pet,const std::vector<JointPoint>& joints,float side,float pixelScale,Region bounds);

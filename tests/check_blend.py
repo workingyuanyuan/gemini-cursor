@@ -1,19 +1,17 @@
 """Verify the saved project against the tightly packed GLB produced by tools/bake.py."""
-import argparse
 from pathlib import Path
 import json
 import struct
-import sys
 
 import bpy
 from mathutils import Matrix, Quaternion
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
+MODEL = Path(__file__).resolve().parents[1] / 'models' / 'Gemini.glb'
 
 
-def read_glb(model):
-    data = model.read_bytes()
+def read_glb():
+    data = MODEL.read_bytes()
     length, = struct.unpack_from('<I', data, 12)
     doc = json.loads(data[20:20 + length])
     arrays = []
@@ -36,14 +34,14 @@ def blender_axes(vertices):
     return vertices[:, [0, 2, 1]] * [1, -1, 1]
 
 
-def check(model):
-    bpy.ops.wm.open_mainfile(filepath=str(model.with_suffix('.blend')), load_ui=True)
+def check():
+    bpy.ops.wm.open_mainfile(filepath=str(MODEL.with_suffix('.blend')), load_ui=True)
     rig = bpy.context.active_object
     body, = rig.children
     mesh = body.data
     scene = bpy.context.scene
     assert not bpy.utils.blend_paths()
-    assert len(bpy.data.actions) == 16
+    assert len(rig.data.bones) == 49 and len(bpy.data.actions) == 16
     assert rig.animation_data.action.name == 'Idle' and scene.frame_current == 0
     assert scene.render.fps == 30 and rig.select_get()
     layout, = (a.spaces.active for a in bpy.data.screens['Layout'].areas if a.type == 'VIEW_3D')
@@ -54,7 +52,7 @@ def check(model):
         assert min(rig.pose.bones['Eye' + side].scale) > .99
         assert max(rig.pose.bones['Lid' + side].scale) < .01
 
-    doc, arrays = read_glb(model)
+    doc, arrays = read_glb()
     primitive = doc['meshes'][0]['primitives'][0]
     attributes = {k: arrays[i] for k, i in primitive['attributes'].items()}
     positions = attributes['POSITION']
@@ -72,17 +70,8 @@ def check(model):
     inverse_bind = arrays[skin['inverseBindMatrices']].reshape(-1, 4, 4).transpose(0, 2, 1)
     nodes = [doc['nodes'][i] for i in skin['joints']]
     parents = {j: i for i, node in enumerate(nodes) for j in node.get('children', [])}
-    bone_names = {n['name'] for n in nodes}
-    weighted_names = {nodes[i]['name'] for i in attributes['JOINTS_0'][attributes['WEIGHTS_0'] > 0]}
-    assert set(rig.data.bones.keys()) == bone_names
-    assert weighted_names <= set(body.vertex_groups.keys()) <= bone_names
-    if model.stem == 'Gemini':
-        assert len(bone_names) == 49 and set(body.vertex_groups.keys()) == bone_names
-    for i, node in enumerate(nodes):
-        parent = rig.data.bones[node['name']].parent
-        assert (parent.name if parent else None) == (nodes[parents[i]]['name'] if i in parents else None)
-    groups = {i: body.vertex_groups[n['name']].index for i, n in enumerate(nodes)
-              if n['name'] in weighted_names}
+    assert {n['name'] for n in nodes} == set(rig.data.bones.keys()) == set(body.vertex_groups.keys())
+    groups = [body.vertex_groups[n['name']].index for n in nodes]
     for vertex, ids, weights in zip(mesh.vertices, attributes['JOINTS_0'], attributes['WEIGHTS_0']):
         expected = {groups[j]: w for j, w in zip(ids, weights) if w}
         actual = {g.group: round(255 * g.weight) for g in vertex.groups if g.weight}
@@ -95,12 +84,8 @@ def check(model):
         rig.animation_data.action = action
         count = max(len(arrays[s['input']]) for s in clip['samplers'])
         assert np.allclose(action.frame_range, [0, count - 1])
-        samples = [0, round(.36 * (count - 1))]
-        if model.stem == 'GeminiCat' and action.name in ('Left', 'Right', 'Both'):
-            samples.append(2)
-        for frame in samples:
-            pose = [dict(translation=n['translation'], rotation=n.get('rotation', (0, 0, 0, 1)),
-                         scale=n.get('scale', (1, 1, 1))) for n in nodes]
+        for frame in (0, round(.36 * (count - 1))):
+            pose = [dict(translation=n['translation'], rotation=(0, 0, 0, 1), scale=(1, 1, 1)) for n in nodes]
             for channel in clip['channels']:
                 target = channel['target']
                 values = arrays[clip['samplers'][channel['sampler']]['output']]
@@ -126,11 +111,8 @@ def check(model):
             else:
                 assert np.max(np.abs(start - actual)) > .001, action.name
     print(f'Checked {len(positions):,} vertices, {len(indices)//3:,} triangles, '
-          f'{len(nodes)} joints and {len(bpy.data.actions)} actions in {model.stem}.blend')
+          f'{len(nodes)} joints and {len(bpy.data.actions)} actions in {MODEL.stem}.blend')
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('model', nargs='?', choices=('gemini', 'cat'), default='gemini')
-    args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
-    check(ROOT / 'models' / ('GeminiCat.glb' if args.model == 'cat' else 'Gemini.glb'))
+    check()
