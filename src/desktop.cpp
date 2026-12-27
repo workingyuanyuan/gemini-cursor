@@ -22,7 +22,7 @@ constexpr UINT_PTR frameTimer = 1;
 constexpr UINT activeMs = 15;
 constexpr int sizes[] = {80, 104, 128, 160, 200};
 enum Command : int {
-    studio = openStudioCommand, visibility, sound, fullscreen, quit, styleBase = 1010, sizeBase = 1000
+    studio = openStudioCommand, visibility, sound, fullscreen, quit, otherLooks, styleBase = 1010, sizeBase = 1000
 };
 
 double seconds() {
@@ -112,6 +112,7 @@ struct Desktop::State {
     bool rawRegistered = false, wtsRegistered = false;
     bool locked = false, shown = false, menuOpen = false;
     bool screenHidden = false;
+    POINT otherAnchor{};
     double nextCheck = 0, hideUntil = 0, nextTray = 0;
     HMONITOR monitor = nullptr;
     MONITORINFO area{};
@@ -194,18 +195,30 @@ struct Desktop::State {
         SetMenuDefaultItem(menu, studio, FALSE);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, flag(prefs->visible), visibility, L"顯示 Gemini(&V)");
-        for(int i=0;i<lookCount;i++)
-            AppendMenuW(looks,flag(int(prefs->look)==i),styleBase+i,lookNames[i]);
+        constexpr int cat=int(Look::Cat);
+        AppendMenuW(looks,flag(prefs->look==Look::Cat),styleBase+cat,lookNames[cat]);
+        // A native cascading submenu opens on hover. Wait for explicit activation instead.
+        AppendMenuW(looks,flag(prefs->look!=Look::Cat),otherLooks,L"其他…");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(looks), L"角色風格(&L)");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(heights), L"角色高度(&H)");
         AppendMenuW(menu, flag(prefs->sound), sound, L"音效(&S)");
         AppendMenuW(menu, flag(prefs->hideFullscreen), fullscreen, L"全螢幕時自動隱藏(&F)");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, quit, L"結束(&X)");
+        otherAnchor=point;
         menuOpen = true;
         SetForegroundWindow(hwnd);
-        UINT id = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                                   point.x, point.y, hwnd, nullptr);
+        constexpr UINT flags=TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+        UINT id=TrackPopupMenuEx(menu,flags,point.x,point.y,hwnd,nullptr);
+        if(id==otherLooks) {
+            id=0;
+            if(HMENU other=CreatePopupMenu()) {
+                for(int i=0;i<humanLookCount;i++)
+                    AppendMenuW(other,flag(prefs->look==Look(i)),styleBase+i,lookNames[i]);
+                id=TrackPopupMenuEx(other,flags,otherAnchor.x,otherAnchor.y,hwnd,nullptr);
+                DestroyMenu(other);
+            }
+        }
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         menuOpen = false;
@@ -331,6 +344,14 @@ struct Desktop::State {
         case WM_INPUT:
             self->input(reinterpret_cast<HRAWINPUT>(lp));
             break; // Foreground raw input requires DefWindowProc cleanup.
+        case WM_MENUSELECT:
+            // Save the row before the first menu closes, including for keyboard users.
+            if(self->menuOpen && LOWORD(wp)==otherLooks && lp) {
+                RECT row{};
+                if(GetMenuItemRect(nullptr,reinterpret_cast<HMENU>(lp),1,&row))
+                    self->otherAnchor={row.left,row.top};
+            }
+            break;
         case WM_COMMAND:
             self->command(LOWORD(wp));
             return 0;

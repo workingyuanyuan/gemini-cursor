@@ -34,7 +34,10 @@ struct Settings {
         int h=read(L"Size",128);
         for(int size:{80,104,128,160,200}) if(size==h) prefs.height=h;
         int style=read(L"Style",int(prefs.look));
-        if(style>=0 && style<lookCount) prefs.look=Look(style);
+        // Older versions also saved the old default as a human style.
+        // Restore a human only after it has been chosen from the new menu.
+        if(read(L"OtherLooks",0) && style>=0 && style<humanLookCount)
+            prefs.look=Look(style);
         prefs.sound=read(L"Sound",0)!=0;
         prefs.hideFullscreen=read(L"HideFullScreen",1)!=0;
         // A new launch always starts visible, even if the last session was hidden.
@@ -47,6 +50,7 @@ struct Settings {
         };
         write(L"Size",prefs.height);
         write(L"Style",int(prefs.look));
+        write(L"OtherLooks",prefs.look!=Look::Cat);
         write(L"Sound",prefs.sound);
         write(L"HideFullScreen",prefs.hideFullscreen);
     }

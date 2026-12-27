@@ -57,6 +57,17 @@ template<class Condition> void until(Condition ready,const char* message) {
 void send(HWND h, UINT msg,WPARAM w=0,LPARAM l=0) {
     check(SendMessageTimeoutW(h,msg,w,l,SMTO_ABORTIFHUNG|SMTO_BLOCK,5000,nullptr)!=0,"Send message to app");
 }
+void clickStudio(HWND studio,float x,float y) {
+    RECT area{};
+    check(GetClientRect(studio,&area)!=FALSE,"Studio client area");
+    const float scale=std::max(.28f,std::min({GetDpiForWindow(studio)/96.f,area.right/966.f,area.bottom/680.f}));
+    const auto point=MAKELPARAM(int(x*scale),int(y*scale));
+    // Painting registers the current menu's hit regions.
+    check(InvalidateRect(studio,nullptr,FALSE)!=FALSE,"Invalidate Studio");
+    send(studio,WM_PAINT);
+    send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
+    send(studio,WM_LBUTTONUP,0,point);
+}
 int side(HWND h) {
     RECT r{};
     if(!GetWindowRect(h,&r)) return 0;
@@ -146,10 +157,42 @@ void smoke(const wchar_t* exe) {
     };
     HWND studio=open();
     if(prefs.owned) {
-        for(int i=0;i<lookCount;++i) {
+        auto checkHumanKeysIgnored=[&](const char* message) {
+            for(int i=0;i<humanLookCount;++i) {
+                send(studio,WM_KEYDOWN,'1'+i);
+                check(prefs.read(L"Style")==int(Look::Cat),message);
+            }
+        };
+        auto openLookMenu=[&] { clickStudio(studio,282,31); };
+        auto openOther=[&] { clickStudio(studio,304,148); };
+        checkHumanKeysIgnored("Studio style shortcuts with menu closed");
+        openLookMenu();
+        checkHumanKeysIgnored("Studio style shortcuts in first-level menu");
+        openOther();
+        send(studio,WM_KEYDOWN,VK_ESCAPE);
+        check(IsWindowVisible(studio)!=FALSE,"Esc from Other keeps Studio open");
+        checkHumanKeysIgnored("Esc from Other returns to first-level menu");
+        send(studio,WM_KEYDOWN,VK_ESCAPE);
+        check(IsWindowVisible(studio)!=FALSE,"Esc from first-level menu keeps Studio open");
+        openOther();
+        checkHumanKeysIgnored("Esc closes the first-level menu");
+
+        for(int i=0;i<humanLookCount;++i) {
+            openLookMenu();
+            openOther();
             send(studio,WM_KEYDOWN,'1'+i);
-            check(prefs.read(L"Style")==i,"Studio style shortcut");
+            check(prefs.read(L"Style")==i,"Studio style shortcut in Other");
         }
+        send(studio,WM_KEYDOWN,'5');
+        check(prefs.read(L"Style")==int(Look::Cat),"Studio Cat shortcut with menu closed");
+        openLookMenu();
+        openOther();
+        clickStudio(studio,693,140);
+        check(prefs.read(L"Style")==int(Look::Prism),"Select an Other look card with the mouse");
+        openLookMenu();
+        clickStudio(studio,304,92);
+        check(prefs.read(L"Style")==int(Look::Cat),"Select Cat from the first-level menu");
+        printf("Studio look menu / scoped shortcuts / Esc / mouse selection passed\n");
     }
     for(int key:{VK_SPACE,VK_RIGHT,VK_DOWN,int('B'),int('P')})
         send(studio,WM_KEYDOWN,key);
@@ -171,9 +214,36 @@ void smoke(const wchar_t* exe) {
     until([&]{return !IsWindowVisible(studio);},"Studio close to tray");
     check(open()==studio,"Studio reopen");
     send(studio,WM_CLOSE);
-    Process exit(exe,L"--exit");
-    check(exit.finished(4000)&&app.finished(4000),"Clean shutdown");
+    auto stop=[&](const Process& running) {
+        Process exit(exe,L"--exit");
+        check(exit.finished(4000)&&running.finished(4000),"Clean shutdown");
+    };
+    stop(app);
     printf("Second launch / studio controls / reopen / --exit passed\n");
+    if(prefs.owned) {
+        check(DeleteFileW(prefs.file.c_str())!=FALSE,"Remove smoke-test settings before legacy launch");
+        check(WritePrivateProfileStringW(L"Desktop",L"Style",L"0",prefs.file.c_str())!=FALSE,"Seed legacy style");
+        auto desktopFor=[&](const Process& running) {
+            HWND window=nullptr;
+            until([&]{window=running.find(desktopClass); return window!=nullptr;},"Find relaunched desktop pet");
+            return window;
+        };
+        Process legacy(exe);
+        HWND legacyPet=desktopFor(legacy);
+        send(legacyPet,WM_COMMAND,1000+104);
+        check(prefs.read(L"Size")==104,"Save settings after legacy launch");
+        check(prefs.read(L"Style")==int(Look::Cat),"Legacy non-Cat style defaults to Cat");
+        send(legacyPet,WM_COMMAND,1010+int(Look::Cream));
+        check(prefs.read(L"Style")==int(Look::Cream),"Explicit style chosen after legacy launch");
+        stop(legacy);
+
+        Process restarted(exe);
+        send(desktopFor(restarted),WM_COMMAND,1000+128);
+        check(prefs.read(L"Size")==128,"Save settings after restart");
+        check(prefs.read(L"Style")==int(Look::Cream),"Explicit style survives app restart");
+        stop(restarted);
+        printf("Legacy style defaults to Cat / explicit selection survives restart\n");
+    }
 }
 }
 int wmain(int argc,wchar_t** argv) {

@@ -27,8 +27,10 @@ constexpr const wchar_t* speedNames[]={L"0.25×",L"0.5×",L"1×",L"1.5×",L"2×"
 enum Hit : int {
     none,library,playground,mute,desktop,settings,minimize,maximize,dismiss,
     orbit,bones,reset,background,turnLeft,turnRight,play,prev,next,speed,
-    scrub,exportStill,exportSheet,smaller,larger,palette,closePalette,chooseLook=50,thumb=100
+    scrub,exportStill,exportSheet,smaller,larger,palette,closePalette,otherLooks,
+    chooseLook=50,chooseCat=chooseLook+int(Look::Cat),thumb=100
 };
+enum class LookMenu { Closed, Main, Other };
 struct RegionHit { int id; Rect rect; };
 double clockTime() {
     using namespace std::chrono;
@@ -92,7 +94,7 @@ struct Studio::State {
     ComPtr<ID2D1Bitmap> thumbnails[clipCount], film[samples],stageBitmap, looks[lookCount];
     Look lastLook=Look::Mist;
     static float defaultYaw(Look look) { return look==Look::Cat?-39.f:-8.f; }
-    bool paletteOpen=false;
+    LookMenu menu=LookMenu::Closed;
     int stagePixels=0;
     float W=designW,H=designH,scale=1,split=407;
     Rect stage{}, timeline{};
@@ -147,7 +149,7 @@ struct Studio::State {
         const float center=W*.476f;
         const auto lookButton=box(228,14,108,34);
         hotspot(palette,lookButton);
-        g.rect(lookButton,color(hovered(palette)||paletteOpen?0xe5dfff:0xf0edff),11);
+        g.rect(lookButton,color(hovered(palette)||menu!=LookMenu::Closed?0xe5dfff:0xf0edff),11);
         g.text(lookNames[int(prefs->look)],box(235,14,73,34),13.5f,color(accent),700,true);
         g.path({{312,29},{316,33},{320,29}},color(accent),false,1.65f);
         Rect tabs=box(center-114,11,228,40);
@@ -202,29 +204,52 @@ struct Studio::State {
     }
 
     void wardrobe(Canvas& g) {
-        // This menu uses the actual runtime shaders, even if a different look
-        // is active in the desktop window. Restore it before handing control back.
-        auto panel=box(220,56,117+101*(lookCount-1),171);
-        hotspot(closePalette,box(0,52,W,H-52));
-        for(int i=6;i>=1;i--)
-            g.rect({panel.left-i,panel.top+5-i,panel.right+i,panel.bottom+6+i},color(0x241949,.012f),18.f+i);
-        g.rect(panel,color(0xffffff),18);
-        g.border(panel,18,color(0xe4e1f4));
-        for(int i=0;i<lookCount;i++) {
-            bool active=prefs->look==Look(i);
-            auto b=box(panel.left+11+101*i,panel.top+11,96,149);
-            hotspot(chooseLook+i,b);
-            g.rect(b,color(active?0xeeeaff:hovered(chooseLook+i)?0xf0eff9:0xf9f9fc),12);
-            if(active) g.border(b,12,color(0x8370d8),1.6f);
-            if(!looks[i]) {
-                renderer->setLook(Look(i));
+        auto panel=[&](Rect r) {
+            for(int i=6;i>=1;i--)
+                g.rect({r.left-i,r.top+5-i,r.right+i,r.bottom+6+i},color(0x241949,.012f),18.f+i);
+            g.rect(r,color(0xffffff),18);
+            g.border(r,18,color(0xe4e1f4));
+        };
+        auto preview=[&](Look look) {
+            auto& image=looks[int(look)];
+            if(!image) {
+                renderer->setLook(look);
                 Pose p; p.phase=.125f;
-                auto px=renderer->draw(p,{206,206,180,defaultYaw(Look(i))*rad,4*rad,false,true});
-                looks[i]=g.bitmap(px,206,206);
+                auto px=renderer->draw(p,{206,206,180,defaultYaw(look)*rad,4*rad,false,true});
+                image=g.bitmap(px,206,206);
             }
-            g.image(looks[i].Get(),box(b.left-2,b.top+4,100,100));
-            g.text(lookNames[i],box(b.left,b.top+101,96,24),14,color(active?accent:ink),700,true);
-            g.text(std::to_wstring(i+1),box(b.left,b.top+124,96,18),11,color(muted),600,true,true);
+            return image.Get();
+        };
+        hotspot(closePalette,box(0,52,W,H-52));
+        panel(box(220,56,200,124));
+        const bool cat=prefs->look==Look::Cat;
+        const bool expanded=menu==LookMenu::Other;
+        auto item=[&](int id,Rect b,bool active) {
+            hotspot(id,b);
+            g.rect(b,color(active?0xeeeaff:hovered(id)?0xf1effc:0xf9f9fc),11);
+        };
+        item(chooseCat,box(228,64,184,52),cat);
+        g.image(preview(Look::Cat),box(233,65,50,50));
+        g.text(lookNames[int(Look::Cat)],box(292,65,90,50),15,color(cat?accent:ink),700);
+        if(cat) g.path({{382,90},{387,95},{396,85}},color(accent),false,2);
+        item(otherLooks,box(228,120,184,52),expanded || !cat);
+        const auto tint=color(expanded || !cat?accent:gray);
+        for(int i=0;i<4;i++)
+            g.rect(box(247+13.f*(i%2),135+13.f*(i/2),9,9),tint,2.5f);
+        g.text(L"其他",box(292,121,90,50),15,tint,700);
+        g.path({{386,141},{391,146},{386,151}},tint,false,1.8f);
+
+        if(expanded) {
+            panel(box(432,56,117+101*(humanLookCount-1),171));
+            for(int i=0;i<humanLookCount;i++) {
+                bool active=prefs->look==Look(i);
+                auto b=box(443+101.f*i,67,96,149);
+                item(chooseLook+i,b,active);
+                if(active) g.border(b,11,color(0x8370d8),1.6f);
+                g.image(preview(Look(i)),box(b.left-2,b.top+4,100,100));
+                g.text(lookNames[i],box(b.left,b.top+101,96,24),14,color(active?accent:ink),700,true);
+                g.text(std::to_wstring(i+1),box(b.left,b.top+124,96,18),11,color(muted),600,true,true);
+            }
         }
         renderer->setLook(prefs->look);
     }
@@ -523,7 +548,7 @@ struct Studio::State {
         viewport(g);
         if(inPlay) playControls(g);
         else player(g);
-        if(paletteOpen) wardrobe(g);
+        if(menu!=LookMenu::Closed) wardrobe(g);
         if(tabMode) for(auto& h:hit)
             if(h.id==focus) g.border(inset(h.rect,1.3f),8,color(accent),1.8f);
         if(!toast.empty() && clockTime()-toastAt<2.6) {
@@ -651,16 +676,33 @@ struct Studio::State {
         phase=std::clamp(floorf(amount*n),0.f,n-1)/n;
         playing=false;
     }
+    void showMenu(LookMenu level) {
+        menu=level;
+        focus=level==LookMenu::Closed ? palette :
+              level==LookMenu::Main ? chooseCat :
+              prefs->look==Look::Cat ? chooseLook : chooseLook+int(prefs->look);
+        invalidate();
+    }
     void invoke(int id) {
+        if(id==palette) {
+            showMenu(menu==LookMenu::Closed?LookMenu::Main:LookMenu::Closed);
+            return;
+        }
+        if(id==otherLooks) {
+            if(menu!=LookMenu::Closed)
+                showMenu(menu==LookMenu::Main?LookMenu::Other:LookMenu::Main);
+            return;
+        }
         if(id>=chooseLook && id<chooseLook+lookCount) {
-            paletteOpen=false;
+            if(id!=chooseCat && menu!=LookMenu::Other) return;
+            showMenu(LookMenu::Closed);
             prefs->look=Look(id-chooseLook);
-            focus=palette;
             changed();
-        } else if(id>=thumb && id<thumb+clipCount) select(Clip(id-thumb));
-        if(id!=palette) paletteOpen=false;
+            return;
+        }
+        if(menu!=LookMenu::Closed) showMenu(LookMenu::Closed);
+        if(id>=thumb && id<thumb+clipCount) select(Clip(id-thumb));
         switch(id) {
-        case palette:paletteOpen=!paletteOpen;break;
         case library:changePage(false);break;
         case playground:changePage(true);break;
         case desktop:
@@ -805,8 +847,26 @@ struct Studio::State {
         }
     }
     void key(WPARAM vk) {
-        if(vk>='1' && vk<WPARAM('1'+lookCount)) { invoke(chooseLook+int(vk-'1'));return; }
-        if(paletteOpen && vk==VK_ESCAPE) { paletteOpen=false;invalidate();return; }
+        if(vk=='5') { invoke(chooseCat);return; }
+        if(menu!=LookMenu::Closed) {
+            const bool other=menu==LookMenu::Other;
+            if(other && vk>='1' && vk<WPARAM('1'+humanLookCount))
+                invoke(chooseLook+int(vk-'1'));
+            else if(vk==VK_ESCAPE || (other && vk==VK_LEFT && focus==chooseLook)) {
+                showMenu(other?LookMenu::Main:LookMenu::Closed);
+                if(other) focus=otherLooks;
+            } else if(vk==VK_RETURN || vk==VK_SPACE || (vk==VK_RIGHT && focus==otherLooks)) {
+                invoke(focus);
+            } else if(vk==VK_TAB || vk==VK_UP || vk==VK_DOWN || vk==VK_LEFT || vk==VK_RIGHT) {
+                bool reverse=vk==VK_UP || vk==VK_LEFT || (vk==VK_TAB && (GetKeyState(VK_SHIFT)&0x8000));
+                if(other)
+                    focus=chooseLook+(focus-chooseLook+humanLookCount+(reverse?-1:1))%humanLookCount;
+                else focus=focus==chooseCat?otherLooks:chooseCat;
+                tabMode=true;
+                invalidate();
+            }
+            return;
+        }
         if(vk==VK_TAB) {
             auto it=std::find_if(hit.begin(),hit.end(),[&](const RegionHit& h) { return h.id==focus; });
             bool reverse=(GetKeyState(VK_SHIFT)&0x8000)!=0;
@@ -905,6 +965,10 @@ struct Studio::State {
         case WM_SIZE:
             if(wp!=SIZE_MINIMIZED) s->invalidate();
             return 0;
+        case WM_ACTIVATE:
+            if(LOWORD(wp)==WA_INACTIVE && s->menu!=LookMenu::Closed)
+                s->showMenu(LookMenu::Closed);
+            break;
         case WM_SHOWWINDOW:
             if(wp) {
                 s->tickAt=clockTime(); SetTimer(hwnd,1,s->renderer->software()?63:16,nullptr);
@@ -912,7 +976,7 @@ struct Studio::State {
                 KillTimer(hwnd,1);
                 s->resetImages();s->target.Reset();
                 s->renderer->releaseStudioTargets();
-                s->paletteOpen=false;
+                s->showMenu(LookMenu::Closed);
             }
             return 0;
         case WM_CLOSE: ShowWindow(hwnd,SW_HIDE);return 0;
@@ -1019,7 +1083,7 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
     s.inPlay=mode==2;
     s.theme=mode==3?2:0;
     s.showBones=mode==1;
-    s.paletteOpen=mode==4;
+    s.menu=mode==4?LookMenu::Main:mode==12?LookMenu::Other:LookMenu::Closed;
     if(mode>=5&&mode<5+lookCount) s.prefs->look=Look(mode-5);
     s.yaw=s.defaultYaw(s.prefs->look);
     if(mode==10 || mode==11) return s.exportFrames(filename,mode==11);
