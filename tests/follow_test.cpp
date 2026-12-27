@@ -22,11 +22,11 @@ struct Simulation {
     Region bounds{0, 0, 1920, 1040};
     float size=height;
     double now=100;
-    bool cat=false;
+    Look look=Look::Mist;
 
     Companion tick(double dt=0) {
         now+=dt;
-        const Companion result=follow.tick(now, p, bounds, size, cat);
+        const Companion result=follow.tick(now, p, bounds, size, look);
         // The host consumes all edges and wheel deltas after each call.
         p.pressLeft=p.pressRight=p.pressMiddle=false;
         p.hasPressPoint=false;
@@ -200,7 +200,7 @@ void clicksAndDragging() {
 
 void catPositionAndContact() {
     Simulation sim;
-    sim.cat=true;
+    sim.look=Look::Cat;
     sim.p.rawButtons=true;
     const auto resting=sim.tick();
     CHECK(near(resting.x-sim.p.x, .50f*height) && near(resting.y-sim.p.y, -.30f*height));
@@ -238,14 +238,14 @@ void catPositionAndContact() {
 
     // At the top of the screen the cat has room to stand below the pointer.
     Simulation top;
-    top.cat=true;
+    top.look=Look::Cat;
     top.p.y=5;
     CHECK(top.tick().y>top.p.y);
 }
 
 void catPreemption() {
     Simulation sim;
-    sim.cat=true;
+    sim.look=Look::Cat;
     sim.p.rawButtons=true;
     sim.tick();
     CHECK(sim.tick(23).pose.clip==Clip::Sleep);
@@ -275,7 +275,7 @@ void catPreemption() {
     CHECK(result.entered && result.pose.clip==Clip::Both);
 
     Simulation flick;
-    flick.cat=true;
+    flick.look=Look::Cat;
     flick.p.pressLeft=flick.p.pressRight=flick.p.pressMiddle=true;
     flick.p.hasPressPoint=true;
     flick.p.pressX=-650;
@@ -292,7 +292,7 @@ void catPreemption() {
 
     // A delayed timer must skip stale presses for monitor selection as well as playback.
     Simulation stalled;
-    stalled.cat=true;
+    stalled.look=Look::Cat;
     stalled.p.pressLeft=true;
     stalled.tick();
     stalled.p.pressRight=true;
@@ -304,7 +304,7 @@ void catPreemption() {
     CHECK(stalled.tick(.19).pose.clip==Clip::Both);
 
     Simulation burst;
-    burst.cat=true;
+    burst.look=Look::Cat;
     for (int i=0;i<10;++i) {
         burst.p.pressLeft=true;
         auto tap=burst.tick(.045);
@@ -315,7 +315,7 @@ void catPreemption() {
 
     // Finish contact before honouring a wheel step during recovery.
     Simulation wheel;
-    wheel.cat=true;
+    wheel.look=Look::Cat;
     wheel.p.pressMiddle=true;
     CHECK(wheel.tick().pose.clip==Clip::Both);
     wheel.p.wheel=-120;
@@ -324,7 +324,7 @@ void catPreemption() {
     CHECK(result.entered && result.pose.clip==Clip::Scroll && result.pose.direction==-1);
 
     Simulation asleep;
-    asleep.cat=true;
+    asleep.look=Look::Cat;
     asleep.tick();
     CHECK(asleep.tick(23).pose.clip==Clip::Sleep);
     asleep.p.pressLeft=true;
@@ -359,6 +359,18 @@ void wheelAndBusy() {
 }
 
 void restAndWake() {
+    Simulation whale;
+    whale.look=Look::Whale;
+    whale.tick();
+    CHECK(whale.tick(4.01).pose.clip==Clip::Sit);
+    CHECK(near(whale.tick(info(Clip::Sit).seconds*1.5).pose.phase,.68f));
+    CHECK(whale.tick(4).pose.clip==Clip::Doze);
+    CHECK(near(whale.tick(info(Clip::Doze).seconds*1.5).pose.phase,.70f));
+    CHECK(whale.tick(8).pose.clip==Clip::Sleep);
+    whale.p.pressLeft=true;
+    CHECK(whale.tick(.1).pose.clip==Clip::Wake);
+    CHECK(whale.tick(1.51).pose.clip==Clip::Left);
+
     Simulation sim;
     sim.tick();
     CHECK(sim.tick(3.99).pose.clip==Clip::Idle);

@@ -3,10 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 
-enum class Look : uint8_t { Mist, Cream, Prism, Paper, Cat, Count };
+enum class Look : uint8_t { Mist, Cream, Prism, Paper, Cat, Whale, Count };
 constexpr int humanLookCount=int(Look::Cat);
 constexpr int lookCount=int(Look::Count);
-constexpr const wchar_t* lookNames[lookCount]={L"柔光插畫",L"奶霜公仔",L"星彩動畫",L"平塗貼紙",L"星萌貓"};
+constexpr const wchar_t* lookNames[lookCount]={L"柔光插畫",L"奶霜公仔",L"星彩動畫",L"平塗貼紙",L"星萌貓",L"大肥魚"};
 
 // Model/clip order in the artist export and the native renderer.
 enum class Clip : uint8_t {
@@ -38,9 +38,27 @@ constexpr bool isStrike(Clip c) { return c==Clip::Left || c==Clip::Right || c==C
 constexpr const wchar_t* clipName(Clip c,Look look) {
     if(look==Look::Cat && isStrike(c))
         return c==Clip::Left ? L"左爪拍" : c==Clip::Right ? L"右爪拍" : L"雙爪撲";
+    if(look==Look::Whale) {
+        switch(c) {
+        case Clip::Left:return L"指這邊";
+        case Clip::Right:return L"眨眼指路";
+        case Clip::Both:return L"最強";
+        case Clip::Drag:return L"追泡泡";
+        case Clip::Wait:return L"想一想";
+        case Clip::Meow:return L"歡呼";
+        case Clip::Tumble:return L"暈乎乎";
+        default:break;
+        }
+    }
     return info(c).name;
 }
+// Reserve the beginning of the 2D rest clips for sitting down and nodding
+// off. The desktop can hold the remaining animation for several cycles.
+constexpr float restIntro(Clip c) {
+    return c==Clip::Sit?.18f:c==Clip::Doze?.20f:0.f;
+}
 constexpr float poster(Clip c,Look look) {
+    if(look==Look::Whale && c==Clip::Spin) return .15f;
     return look==Look::Cat && isStrike(c) ? .08f/info(c).seconds : info(c).poster;
 }
 

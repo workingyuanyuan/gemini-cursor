@@ -1,4 +1,4 @@
-// Exercise the packaged binary on an interactive Windows desktop. Never move
+// Exercise the packaged binary, including when the desktop is inactive. Never move
 // the system cursor, send global input or touch existing Gemini preferences.
 #include "desktop.h"
 #include "resource.h"
@@ -57,16 +57,28 @@ template<class Condition> void until(Condition ready,const char* message) {
 void send(HWND h, UINT msg,WPARAM w=0,LPARAM l=0) {
     check(SendMessageTimeoutW(h,msg,w,l,SMTO_ABORTIFHUNG|SMTO_BLOCK,5000,nullptr)!=0,"Send message to app");
 }
-void clickStudio(HWND studio,float x,float y) {
+LPARAM studioPoint(HWND studio,float x,float y) {
     RECT area{};
     check(GetClientRect(studio,&area)!=FALSE,"Studio client area");
     const float scale=std::max(.28f,std::min({GetDpiForWindow(studio)/96.f,area.right/966.f,area.bottom/680.f}));
-    const auto point=MAKELPARAM(int(x*scale),int(y*scale));
+    return MAKELPARAM(int(x*scale),int(y*scale));
+}
+void paintStudio(HWND studio) {
     // Painting registers the current menu's hit regions.
     check(InvalidateRect(studio,nullptr,FALSE)!=FALSE,"Invalidate Studio");
     send(studio,WM_PAINT);
+}
+void clickStudio(HWND studio,float x,float y) {
+    paintStudio(studio);
+    const auto point=studioPoint(studio,x,y);
     send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
     send(studio,WM_LBUTTONUP,0,point);
+}
+HWND capturedWindow(HWND studio) {
+    GUITHREADINFO info{};
+    info.cbSize=sizeof(info);
+    check(GetGUIThreadInfo(GetWindowThreadProcessId(studio,nullptr),&info)!=FALSE,"Get Studio capture");
+    return info.hwndCapture;
 }
 int side(HWND h) {
     RECT r{};
@@ -80,7 +92,13 @@ void checkResources(const wchar_t* exe) {
     check(cat&&SizeofResource(m,cat)>20,"Cat model resource");
     auto model=static_cast<const char*>(LockResource(LoadResource(m,cat)));
     check(model&&!memcmp(model,"GMC2",4),"Cat model header");
-    for(int id:{ID_CLICK,ID_MEOW,ID_SPIN,ID_PAT}) {
+    for(int id:{ID_WHALE,ID_WHALE_REST,ID_WHALE_TURN}) {
+        auto res=FindResourceW(m,MAKEINTRESOURCEW(id),RT_RCDATA);
+        check(res && SizeofResource(m,res)>24,"Whale artwork resource");
+        auto data=LockResource(LoadResource(m,res));
+        check(data && !memcmp(data,"\x89PNG\r\n\x1a\n",8),"Whale PNG header");
+    }
+    for(int id:{ID_CLICK,ID_MEOW,ID_SPIN,ID_PAT,ID_BUBBLE}) {
         auto res=FindResourceW(m,MAKEINTRESOURCEW(id),L"WAVE");
         check(res&&SizeofResource(m,res)>44,"Sound resource");
         auto data=static_cast<const char*>(LockResource(LoadResource(m,res)));
@@ -107,6 +125,10 @@ struct TestSettings {
     int read(const wchar_t* key) const {
         return int(GetPrivateProfileIntW(L"Desktop",key,-1,file.c_str()));
     }
+    void write(const wchar_t* key,const wchar_t* value) const {
+        check(owned && WritePrivateProfileStringW(L"Desktop",key,value,file.c_str())!=FALSE,
+              "Write smoke-test preference");
+    }
 };
 
 void smoke(const wchar_t* exe) {
@@ -115,7 +137,16 @@ void smoke(const wchar_t* exe) {
     TestSettings prefs;
     Process app(exe);
     HWND pet=nullptr;
-    until([&]{pet=app.find(desktopClass); return pet&&IsWindowVisible(pet)&&side(pet)>50;},"Show desktop pet");
+    until([&]{pet=app.find(desktopClass); return pet!=nullptr;},"Create desktop pet");
+    QUERY_USER_NOTIFICATION_STATE status{};
+    bool inactive=SUCCEEDED(SHQueryUserNotificationState(&status)) && status==QUNS_NOT_PRESENT;
+    if(inactive) {
+        send(pet,WM_TIMER,1);
+        check(!IsWindowVisible(pet),"Hide pet while user is away");
+        printf("Inactive desktop: checked hiding, skipped visible overlay and physical sizes\n");
+    } else {
+        until([&]{return IsWindowVisible(pet)&&side(pet)>50;},"Show desktop pet");
+    }
     DWORD ex=DWORD(GetWindowLongPtrW(pet,GWL_EXSTYLE));
     DWORD needed=WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE;
     check((ex&needed)==needed&&GetForegroundWindow()!=pet,"Transparent and nonactivating overlay");
@@ -128,24 +159,26 @@ void smoke(const wchar_t* exe) {
     nid.cbSize=sizeof(nid); nid.hWnd=pet; nid.uID=1;
     RECT tray{};
     bool trayReported=SUCCEEDED(Shell_NotifyIconGetRect(&nid,&tray));
-    printf("Desktop PID %lu / DPI %u / square %d / click-through / tray %s\n",
+    printf("Desktop PID %lu / DPI %u / square %d / HTTRANSPARENT / tray %s\n",
         app.pi.dwProcessId,GetDpiForWindow(pet),side(pet),trayReported?"reported":"unreported");
     if(prefs.owned) {
         for(int height:{80,104,128,160,200,128}) {
             send(pet,WM_COMMAND,1000+height);
-            until([&]{return side(pet)==2*((17*MulDiv(height,GetDpiForWindow(pet),96)+19)/20);},"Desktop size change");
+            if(!inactive)
+                until([&]{return side(pet)==2*((17*MulDiv(height,GetDpiForWindow(pet),96)+19)/20);},"Desktop size change");
             check(prefs.read(L"Size")==height,"Size preference");
         }
         check(prefs.read(L"Style")==int(Look::Cat),"Cat on first launch");
         send(pet,WM_COMMAND,1002);
         until([&]{return !IsWindowVisible(pet);},"Hide pet");
         send(pet,WM_COMMAND,1002);
-        until([&]{return IsWindowVisible(pet);},"Show pet");
+        if(!inactive) until([&]{return IsWindowVisible(pet);},"Show pet");
         for(int i=0;i<lookCount;++i) {
             send(pet,WM_COMMAND,1010+i);
             check(prefs.read(L"Style")==i,"Tray style selection");
+            check(prefs.read(L"OtherLooks")== (i<humanLookCount ? 1 : -1),"Tray Other flag");
         }
-        printf("5 sizes / hide, show / %d tray styles / settings saved\n",lookCount);
+        printf("5 size preferences / %d tray styles / settings saved\n",lookCount);
     } else printf("Existing settings directory: skipped settings edits\n");
     auto open=[&]() {
         Process other(exe,L"--studio");
@@ -157,25 +190,30 @@ void smoke(const wchar_t* exe) {
     };
     HWND studio=open();
     if(prefs.owned) {
-        auto checkHumanKeysIgnored=[&](const char* message) {
+        auto checkLook=[&](Look expect,const char* message) {
+            check(prefs.read(L"Style")==int(expect),message);
+        };
+        auto checkHumanKeysIgnored=[&](Look expect,const char* message) {
             for(int i=0;i<humanLookCount;++i) {
                 send(studio,WM_KEYDOWN,'1'+i);
-                check(prefs.read(L"Style")==int(Look::Cat),message);
+                checkLook(expect,message);
             }
         };
         auto openLookMenu=[&] { clickStudio(studio,282,31); };
-        auto openOther=[&] { clickStudio(studio,304,148); };
-        checkHumanKeysIgnored("Studio style shortcuts with menu closed");
+        auto openOther=[&] { clickStudio(studio,304,204); };
+        checkHumanKeysIgnored(Look::Whale,"Studio style shortcuts with menu closed");
+        send(studio,WM_KEYDOWN,'5');
+        checkLook(Look::Cat,"Studio Cat shortcut with menu closed");
         openLookMenu();
-        checkHumanKeysIgnored("Studio style shortcuts in first-level menu");
+        checkHumanKeysIgnored(Look::Cat,"Studio style shortcuts in first-level menu");
         openOther();
         send(studio,WM_KEYDOWN,VK_ESCAPE);
         check(IsWindowVisible(studio)!=FALSE,"Esc from Other keeps Studio open");
-        checkHumanKeysIgnored("Esc from Other returns to first-level menu");
+        checkHumanKeysIgnored(Look::Cat,"Esc from Other returns to first-level menu");
         send(studio,WM_KEYDOWN,VK_ESCAPE);
         check(IsWindowVisible(studio)!=FALSE,"Esc from first-level menu keeps Studio open");
         openOther();
-        checkHumanKeysIgnored("Esc closes the first-level menu");
+        checkHumanKeysIgnored(Look::Cat,"Esc closes the first-level menu");
 
         for(int i=0;i<humanLookCount;++i) {
             openLookMenu();
@@ -183,30 +221,77 @@ void smoke(const wchar_t* exe) {
             send(studio,WM_KEYDOWN,'1'+i);
             check(prefs.read(L"Style")==i,"Studio style shortcut in Other");
         }
+        send(studio,WM_KEYDOWN,'6');
+        checkLook(Look::Whale,"Studio Whale shortcut with menu closed");
+        openLookMenu();
+        openOther();
         send(studio,WM_KEYDOWN,'5');
-        check(prefs.read(L"Style")==int(Look::Cat),"Studio Cat shortcut with menu closed");
+        checkLook(Look::Cat,"Studio Cat shortcut in Other");
+        openLookMenu();
+        send(studio,WM_KEYDOWN,'6');
+        checkLook(Look::Whale,"Studio Whale shortcut in first-level menu");
+
+        openLookMenu();
+        send(studio,WM_KEYDOWN,VK_TAB);
+        send(studio,WM_KEYDOWN,VK_TAB);
+        send(studio,WM_KEYDOWN,VK_RIGHT);
+        send(studio,WM_KEYDOWN,VK_RIGHT);
+        send(studio,WM_KEYDOWN,VK_RETURN);
+        checkLook(Look::Cream,"Reach Other and select a look with Tab and arrows");
+        openLookMenu();
+        send(studio,WM_KEYDOWN,VK_DOWN);
+        send(studio,WM_KEYDOWN,VK_RETURN);
+        checkLook(Look::Whale,"Select Whale from first-level menu with arrow and Enter");
         openLookMenu();
         openOther();
         clickStudio(studio,693,140);
-        check(prefs.read(L"Style")==int(Look::Prism),"Select an Other look card with the mouse");
+        checkLook(Look::Prism,"Select an Other look card with the mouse");
+        openLookMenu();
+        clickStudio(studio,304,148);
+        checkLook(Look::Whale,"Select Whale from the first-level menu");
         openLookMenu();
         clickStudio(studio,304,92);
-        check(prefs.read(L"Style")==int(Look::Cat),"Select Cat from the first-level menu");
+        checkLook(Look::Cat,"Select Cat from the first-level menu");
+
+        paintStudio(studio);
+        const auto point=studioPoint(studio,620,300);
+        send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        check(capturedWindow(studio)==studio,"3D stage captures orbit drag");
+        send(studio,WM_KEYDOWN,'6');
+        checkLook(Look::Whale,"Switch to Whale during an orbit drag");
+        check(capturedWindow(studio)!=studio,"Switching to Whale releases orbit capture");
+        send(studio,WM_LBUTTONUP,0,point);
+        paintStudio(studio);
+        send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        check(capturedWindow(studio)!=studio,"2D stage does not capture orbit drags");
+        send(studio,WM_LBUTTONUP,0,point);
+        send(studio,WM_KEYDOWN,'5');
+        paintStudio(studio);
+        send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        check(capturedWindow(studio)==studio,"Orbit drag returns in the 3D look");
+        send(studio,WM_LBUTTONUP,0,point);
+        send(studio,WM_KEYDOWN,'6');
         printf("Studio look menu / scoped shortcuts / Esc / mouse selection passed\n");
     }
     for(int key:{VK_SPACE,VK_RIGHT,VK_DOWN,int('B'),int('P')})
         send(studio,WM_KEYDOWN,key);
     if(prefs.owned) {
         // Drive only our playground. Never inject a system-wide mouse click.
+        paintStudio(studio);
         RECT area{};
         check(GetClientRect(studio,&area)!=FALSE,"Studio client area");
         const auto point=MAKELPARAM(area.right/2,area.bottom/2);
+        const bool swapped=GetSystemMetrics(SM_SWAPBUTTON)!=0;
         send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        check((capturedWindow(studio)==studio)==!swapped,"Whale playground primary button capture");
         send(studio,WM_LBUTTONUP,0,point);
         send(studio,WM_RBUTTONDOWN,MK_RBUTTON,point);
+        check((capturedWindow(studio)==studio)==swapped,"Whale playground secondary button capture");
         send(studio,WM_RBUTTONUP,0,point);
+        check(capturedWindow(studio)!=studio,"Whale playground releases capture");
         send(studio,WM_MBUTTONDOWN,MK_MBUTTON,point);
         send(studio,WM_MBUTTONUP,0,point);
+        printf("Whale playground drag uses the physical left button (swapped=%d)\n",int(swapped));
     }
     send(studio,WM_KEYDOWN,VK_ESCAPE);
     send(studio,WM_KEYDOWN,'R');
@@ -221,13 +306,25 @@ void smoke(const wchar_t* exe) {
     stop(app);
     printf("Second launch / studio controls / reopen / --exit passed\n");
     if(prefs.owned) {
-        check(DeleteFileW(prefs.file.c_str())!=FALSE,"Remove smoke-test settings before legacy launch");
-        check(WritePrivateProfileStringW(L"Desktop",L"Style",L"0",prefs.file.c_str())!=FALSE,"Seed legacy style");
         auto desktopFor=[&](const Process& running) {
             HWND window=nullptr;
             until([&]{window=running.find(desktopClass); return window!=nullptr;},"Find relaunched desktop pet");
             return window;
         };
+        Process whale(exe);
+        send(desktopFor(whale),WM_COMMAND,1000+104);
+        check(prefs.read(L"Style")==int(Look::Whale),"Whale survives a restart without Other flag");
+        check(prefs.read(L"OtherLooks")==-1,"Whale does not write Other flag");
+        stop(whale);
+
+        prefs.write(L"OtherLooks",L"1");
+        Process flaggedWhale(exe);
+        send(desktopFor(flaggedWhale),WM_COMMAND,1000+128);
+        check(prefs.read(L"Style")==int(Look::Whale),"Whale also loads with an old Other flag");
+        check(prefs.read(L"OtherLooks")==-1,"Whale clears old Other flag");
+        stop(flaggedWhale);
+
+        prefs.write(L"Style",L"0");
         Process legacy(exe);
         HWND legacyPet=desktopFor(legacy);
         send(legacyPet,WM_COMMAND,1000+104);
@@ -242,7 +339,7 @@ void smoke(const wchar_t* exe) {
         check(prefs.read(L"Size")==128,"Save settings after restart");
         check(prefs.read(L"Style")==int(Look::Cream),"Explicit style survives app restart");
         stop(restarted);
-        printf("Legacy style defaults to Cat / explicit selection survives restart\n");
+        printf("Whale survives restart / legacy style defaults to Cat / explicit Other selection survives restart\n");
     }
 }
 }

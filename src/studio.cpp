@@ -28,8 +28,10 @@ enum Hit : int {
     none,library,playground,mute,desktop,settings,minimize,maximize,dismiss,
     orbit,bones,reset,background,turnLeft,turnRight,play,prev,next,speed,
     scrub,exportStill,exportSheet,smaller,larger,palette,closePalette,otherLooks,
-    chooseLook=50,chooseCat=chooseLook+int(Look::Cat),thumb=100
+    chooseLook=50,chooseCat=chooseLook+int(Look::Cat),
+    chooseWhale=chooseLook+int(Look::Whale),thumb=100
 };
+constexpr int mainLookItems[]={chooseCat,chooseWhale,otherLooks};
 enum class LookMenu { Closed, Main, Other };
 struct RegionHit { int id; Rect rect; };
 double clockTime() {
@@ -92,7 +94,7 @@ struct Studio::State {
     Typeface style;
     ComPtr<ID2D1HwndRenderTarget> target;
     ComPtr<ID2D1Bitmap> thumbnails[clipCount], film[samples],stageBitmap, looks[lookCount];
-    Look lastLook=Look::Mist;
+    Look lastLook=Look::Mist, viewLook=Look::Mist;
     static float defaultYaw(Look look) { return look==Look::Cat?-39.f:-8.f; }
     LookMenu menu=LookMenu::Closed;
     int stagePixels=0;
@@ -104,6 +106,7 @@ struct Studio::State {
     float phase=.13f,yaw=-8,pitch=4,zoom=1;
     bool inPlay=false,playing=true,showBones=false,tracking=false,tabMode=false;
     bool modal=false, rightCapture=false;
+    WPARAM carriedButtons=0;
     double tickAt=0,toastAt=0,lastSound=0,retryPaintAt=0;
     std::wstring toast;
     std::vector<RegionHit> hit;
@@ -123,12 +126,48 @@ struct Studio::State {
     }
     void resetFilm() { for(auto& b:film) b.Reset(); }
     void invalidate() { if(hwnd && IsWindowVisible(hwnd)) InvalidateRect(hwnd,nullptr,FALSE); }
+    bool flatLook() const { return prefs->look==Look::Whale; }
+    float viewYaw() const { return flatLook()?0.f:yaw*rad; }
+    float viewPitch() const { return flatLook()?0.f:pitch*rad; }
+    void syncLook() {
+        if(lastLook==prefs->look) return;
+        lastLook=prefs->look;
+        if(!flatLook()) {
+            if(yaw==defaultYaw(viewLook)) yaw=defaultYaw(lastLook);
+            viewLook=lastLook;
+        }
+        resetImages();
+        if(menu!=LookMenu::Closed) showMenu(LookMenu::Closed);
+        if(flatLook() && (focus==bones || focus==turnLeft || focus==turnRight)) focus=palette;
+        hover=held=none;
+        rightCapture=false;
+        if(hwnd && GetCapture()==hwnd) ReleaseCapture();
+        if(inPlay) {
+            carriedButtons=MK_LBUTTON|MK_RBUTTON|MK_MBUTTON;
+            probe={probe.x,probe.y};
+            experiment=Follow{};
+            demo.reset();
+            updatePlay(clockTime());
+        }
+    }
     void message(const std::wstring& text) { toast=text; toastAt=clockTime(); invalidate(); }
     bool hovered(int id) const { return hover==id || (tabMode && focus==id); }
     void hotspot(int id,Rect r) { hit.push_back({id,r}); }
+    bool available(int id) const {
+        if(flatLook() && (id==bones || id==turnLeft || id==turnRight)) return false;
+        if(id==closePalette || id==otherLooks || id==chooseCat || id==chooseWhale)
+            return menu!=LookMenu::Closed;
+        if(id>=chooseLook && id<chooseLook+humanLookCount) return menu==LookMenu::Other;
+        return true;
+    }
     int which(float x,float y) const {
-        for(auto i=hit.rbegin();i!=hit.rend();++i) if(contains(i->rect,x,y)) return i->id;
-        return none;
+        const bool menuArea=menu!=LookMenu::Closed && y>=52;
+        for(auto i=hit.rbegin();i!=hit.rend();++i) {
+            if(menuArea && i->id!=otherLooks && i->id!=closePalette &&
+               (i->id<chooseLook || i->id>=chooseLook+lookCount)) continue;
+            if(available(i->id) && contains(i->rect,x,y)) return i->id;
+        }
+        return menuArea?closePalette:none;
     }
     void measure(int windowWidth,int windowHeight,float ui) {
         scale=std::min({ui,windowWidth/966.f,windowHeight/680.f});
@@ -215,29 +254,37 @@ struct Studio::State {
             if(!image) {
                 renderer->setLook(look);
                 Pose p; p.phase=.125f;
-                auto px=renderer->draw(p,{206,206,180,defaultYaw(look)*rad,4*rad,false,true});
+                auto px=renderer->draw(p,{206,206,180,look==Look::Whale?0.f:defaultYaw(look)*rad,
+                                      look==Look::Whale?0.f:4*rad,false,true});
                 image=g.bitmap(px,206,206);
             }
             return image.Get();
         };
         hotspot(closePalette,box(0,52,W,H-52));
-        panel(box(220,56,200,124));
-        const bool cat=prefs->look==Look::Cat;
+        panel(box(220,56,200,180));
         const bool expanded=menu==LookMenu::Other;
+        const bool human=int(prefs->look)<humanLookCount;
         auto item=[&](int id,Rect b,bool active) {
             hotspot(id,b);
             g.rect(b,color(active?0xeeeaff:hovered(id)?0xf1effc:0xf9f9fc),11);
         };
-        item(chooseCat,box(228,64,184,52),cat);
-        g.image(preview(Look::Cat),box(233,65,50,50));
-        g.text(lookNames[int(Look::Cat)],box(292,65,90,50),15,color(cat?accent:ink),700);
-        if(cat) g.path({{382,90},{387,95},{396,85}},color(accent),false,2);
-        item(otherLooks,box(228,120,184,52),expanded || !cat);
-        const auto tint=color(expanded || !cat?accent:gray);
+        for(int i=0;i<2;i++) {
+            const int id=mainLookItems[i];
+            const Look look=Look(id-chooseLook);
+            const bool active=prefs->look==look;
+            const float y=64.f+56*i;
+            item(id,box(228,y,184,52),active);
+            g.image(preview(look),box(233,y+1,50,50));
+            g.text(lookNames[int(look)],box(292,y+1,90,50),15,color(active?accent:ink),700);
+            if(active) g.path({{382,y+26},{387,y+31},{396,y+21}},color(accent),false,2);
+            else g.text(std::to_wstring(int(look)+1),box(379,y+1,21,50),11,color(muted),600,true,true);
+        }
+        item(otherLooks,box(228,176,184,52),expanded || human);
+        const auto tint=color(expanded || human?accent:gray);
         for(int i=0;i<4;i++)
-            g.rect(box(247+13.f*(i%2),135+13.f*(i/2),9,9),tint,2.5f);
-        g.text(L"其他",box(292,121,90,50),15,tint,700);
-        g.path({{386,141},{391,146},{386,151}},tint,false,1.8f);
+            g.rect(box(247+13.f*(i%2),191+13.f*(i/2),9,9),tint,2.5f);
+        g.text(L"其他",box(292,177,90,50),15,tint,700);
+        g.path({{386,197},{391,202},{386,207}},tint,false,1.8f);
 
         if(expanded) {
             panel(box(432,56,117+101*(humanLookCount-1),171));
@@ -278,8 +325,9 @@ struct Studio::State {
             const float diameter=std::min((tileH-25)*1.06f,tileW+3);
             if(!thumbnails[i]) {
                 Pose p; p.clip=key; p.phase=poster(key,prefs->look);
-                const float view=key==Clip::Run?-.62f:key==Clip::Walk?.46f:key==Clip::Drag?-.43f:prefs->look==Look::Cat?-39*rad:-.09f;
-                const auto* px=renderer->draw(p,{176,176,144,view,.06f,false,true});
+                const float view=flatLook()?0.f:key==Clip::Run?-.62f:key==Clip::Walk?.46f:
+                    key==Clip::Drag?-.43f:prefs->look==Look::Cat?-39*rad:-.09f;
+                const auto* px=renderer->draw(p,{176,176,144,view,flatLook()?0.f:.06f,false,true});
                 thumbnails[i]=g.bitmap(px,176,176);
             }
             float cy=y+(tileH-20)*.50f+(key>=Clip::Sit&&key<=Clip::Sleep?-5:0);
@@ -345,7 +393,7 @@ struct Studio::State {
         float h=stage.bottom-stage.top,w=stage.right-stage.left;
         float side=std::min(h,w),diameter=.76f*side*zoom;
         float cx=midX(stage),cy=midY(stage)+4;
-        float angle=yaw*rad,tilt=pitch*rad;
+        float angle=viewYaw(),tilt=viewPitch();
         Pose pose; pose.clip=selected; pose.phase=phase;
         if(inPlay) {
             diameter=float(demoHeight);
@@ -356,14 +404,14 @@ struct Studio::State {
                 pose={}; pose.clip=*demo;
                 pose.phase=std::min(1.f,float((clockTime()-demoAt)/info(*demo).seconds));
             }
-            angle=0; tilt=4*rad;
+            angle=0; tilt=flatLook()?0.f:4*rad;
         }
         int resolution=std::clamp(int(std::lround(side*scale)),120,renderer->software()?600:1120);
         float step=side/resolution;
         auto px=renderer->draw(pose,{resolution,resolution,diameter/step,angle,tilt,false,true});
         if(!px) {
             if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
-            g.text(L"無法繪製模型",stage,18,color(0xb5446a),700,true);
+            g.text(L"無法繪製角色",stage,18,color(0xb5446a),700,true);
             return;
         }
         retryPaintAt=0;
@@ -378,8 +426,9 @@ struct Studio::State {
         }
         auto dest=box(cx-side*.5f,cy-side*.5f,side,side);
         g.rt->PushAxisAlignedClip(inset(stage,6),D2D1_ANTIALIAS_MODE_ALIASED);
-        g.image(stageBitmap.Get(),dest,showBones?.64f:1.f);
-        if(showBones) boneOverlay(g,dest.left,dest.top,step);
+        const bool skeletal=showBones && !flatLook();
+        g.image(stageBitmap.Get(),dest,skeletal?.64f:1.f);
+        if(skeletal) boneOverlay(g,dest.left,dest.top,step);
         g.rt->PopAxisAlignedClip();
     }
 
@@ -394,6 +443,11 @@ struct Studio::State {
         const auto name=clipName(shown,prefs->look);
         auto label=inPlay?L"游標試玩":name;
         g.text(label,box(x+25,top+20,172,36),24,mainColor,700);
+        if(flatLook()) {
+            auto chip=box(x+25,top+63,73,25);
+            g.rect(chip,color(dark?0x534c72:0xffffff,.84f),12.5f);
+            g.text(L"2D 造型",chip,12.5f,mainColor,600,true);
+        }
         if(inPlay) {
             auto notice=box(midX(stage)-61,bottom-52,122,32);
             g.rect(notice,color(dark?0x19162f:0xffffff,.89f),16);
@@ -406,10 +460,12 @@ struct Studio::State {
             if(hovered(id)) g.border(r,10,color(0x9584e1),1);
             return active?color(0xffffff):mainColor;
         };
-        auto r=box(end-183,top+20,80,35);
-        auto tint=tool(bones,r,showBones);
-        skeletonIcon(g,r.left+19,midY(r),tint);
-        g.text(L"骨架",box(r.left+33,r.top,42,35),13.5f,tint,700,true);
+        if(!flatLook()) {
+            auto r=box(end-183,top+20,80,35);
+            auto tint=tool(bones,r,showBones);
+            skeletonIcon(g,r.left+19,midY(r),tint);
+            g.text(L"骨架",box(r.left+33,r.top,42,35),13.5f,tint,700,true);
+        }
         auto c=tool(background,box(end-96,top+20,35,35));
         g.ring(end-78.5f,top+37.5f,8,8,c,1.45f);
         g.dot(end-78.5f,top+37.5f,5.55f,color(theme==0?0xb4a9fc:(theme==1?0xe0e3ef:0x25253e)));
@@ -418,7 +474,7 @@ struct Studio::State {
         g.path({{a-7,b-5},{a-3,b-8},{a+3,b-8},{a+7,b-4},{a+7,b+3},{a+3,b+7},
                 {a-3,b+7},{a-7,b+3}},c,false,1.6f);
         g.path({{a-7,b-9},{a-7,b-3},{a-1,b-3}},c,false,1.6f);
-        if(!inPlay) {
+        if(!inPlay && !flatLook()) {
             auto turns=box(midX(stage)-64,bottom-50,128,32);
             g.rect(turns,color(dark?0x534c72:0xffffff,.86f),16);
             float y=midY(turns);
@@ -431,12 +487,11 @@ struct Studio::State {
             }
             int degrees=int(std::lround(std::remainder(yaw,360.f)));
             g.text(std::to_wstring(degrees)+L"°",turns,14,mainColor,600,true,true);
-            if(showBones) {
-                g.text(std::to_wstring(renderer->joints().size())+L" 個關節",box(end-106,bottom-49,88,32),13,mainColor,700,true);
-            } else {
-                g.text(std::to_wstring(int(std::round(zoom*100)))+L"%",box(end-88,bottom-49,70,32),13,hint,500,true,true);
-            }
         }
+        if(!inPlay && showBones && !flatLook())
+            g.text(std::to_wstring(renderer->joints().size())+L" 個關節",box(end-106,bottom-49,88,32),13,mainColor,700,true);
+        else if(!inPlay)
+            g.text(std::to_wstring(int(std::round(zoom*100)))+L"%",box(end-88,bottom-49,70,32),13,hint,500,true,true);
     }
 
     void player(Canvas& g) {
@@ -477,7 +532,7 @@ struct Studio::State {
         for(int i=0;i<samples;i++) {
             if(!film[i]) {
                 Pose p; p.clip=selected; p.phase=(i+.5f)/samples;
-                auto px=renderer->draw(p,{144,144,112,yaw*rad,pitch*rad,false,true});
+                auto px=renderer->draw(p,{144,144,112,viewYaw(),viewPitch(),false,true});
                 film[i]=g.bitmap(px,144,144);
             }
             float x=timeline.left+frameW*i;
@@ -535,12 +590,8 @@ struct Studio::State {
     }
 
     void draw(ID2D1RenderTarget* rt) {
+        syncLook();
         hit.clear();
-        if(lastLook!=prefs->look) {
-            if(yaw==defaultYaw(lastLook)) yaw=defaultYaw(prefs->look);
-            resetImages();
-            lastLook=prefs->look;
-        }
         renderer->setLook(prefs->look);
         Canvas g(style,rt);
         shell(g);
@@ -557,8 +608,9 @@ struct Studio::State {
             g.text(toast,label,14,color(0xffffff),700,true);
         } else if(hovered(mute)||hovered(settings)||hovered(background)||hovered(reset)||hovered(dismiss)) {
             int id=tabMode?focus:hover;
+            const wchar_t* resetLabel=inPlay?L"重設試玩":flatLook()?L"重設縮放":L"重設視角";
             const wchar_t* explain=id==mute?(prefs->sound?L"關閉音效":L"開啟音效"):id==settings?L"桌面設定":
-                                   id==background?L"切換背景":id==dismiss?L"縮至系統匣":L"重設視角";
+                                   id==background?L"切換背景":id==dismiss?L"縮至系統匣":resetLabel;
             for(auto& h:hit) if(h.id==id) {
                 Rect r=box(std::min(W-113,midX(h.rect)-52),h.rect.bottom+8,104,28);
                 g.rect(r,color(0x332e50,.94f),7);
@@ -567,8 +619,8 @@ struct Studio::State {
         }
     }
 
-    bool exportFrames(const wchar_t* name, bool sheet) {
-        renderer->setLook(prefs->look);
+    bool exportFrames(const wchar_t* name, bool sheet, Look look, float angle, float tilt) {
+        renderer->setLook(look);
         const int n=sheet?int(frameCount(selected)):1;
         const int columns=std::min(n,10), rows=(n+columns-1)/columns;
         const int side=sheet?256:1200;
@@ -576,7 +628,7 @@ struct Studio::State {
         std::vector<uint8_t> buffer(size_t(width)*height*4,0);
         for(int i=0;i<n;i++) {
             Pose p; p.clip=selected; p.phase=sheet?float(i)/n:phase;
-            const uint8_t* px=renderer->draw(p,{side,side,side*.82f,yaw*rad,pitch*rad,false,true});
+            const uint8_t* px=renderer->draw(p,{side,side,side*.82f,angle,tilt,false,true});
             if(!px) return false;
             for(int row=0;row<side;row++) {
                 size_t pos=(size_t(i/columns*side+row)*width+(i%columns)*side)*4;
@@ -587,7 +639,11 @@ struct Studio::State {
     }
     void save(bool sheet) {
         wchar_t file[32768];
-        swprintf_s(file,L"Gemini-%ls%ls.png",clipName(selected,prefs->look),sheet?L"-序列":L"");
+        const Look look=prefs->look;
+        const float angle=viewYaw(),tilt=viewPitch();
+        if(flatLook())
+            swprintf_s(file,L"%ls-%ls%ls.png",lookNames[int(look)],clipName(selected,look),sheet?L"-序列":L"");
+        else swprintf_s(file,L"Gemini-%ls%ls.png",clipName(selected,look),sheet?L"-序列":L"");
         OPENFILENAMEW dialog{};
         dialog.lStructSize=sizeof(dialog); dialog.hwndOwner=hwnd;
         dialog.lpstrFilter=L"PNG 圖片 (*.png)\0*.png\0";
@@ -598,7 +654,8 @@ struct Studio::State {
         modal=true;
         if(GetSaveFileNameW(&dialog)) {
             auto old=SetCursor(LoadCursorW(nullptr,IDC_WAIT));
-            bool ok=exportFrames(file,sheet);
+            bool ok=exportFrames(file,sheet,look,angle,tilt);
+            renderer->setLook(prefs->look);
             SetCursor(old);
             message(ok?(sheet?L"已儲存透明序列圖":L"已儲存透明 PNG"):L"無法儲存圖片，請檢查路徑");
         }
@@ -643,6 +700,7 @@ struct Studio::State {
             demo.reset();
             probe={W*.42f,H*.42f};
             pet={};
+            carriedButtons=0;
         }
         tickAt=clockTime();
         RECT r{};
@@ -680,7 +738,7 @@ struct Studio::State {
         menu=level;
         focus=level==LookMenu::Closed ? palette :
               level==LookMenu::Main ? chooseCat :
-              prefs->look==Look::Cat ? chooseLook : chooseLook+int(prefs->look);
+              int(prefs->look)<humanLookCount ? chooseLook+int(prefs->look) : chooseLook;
         invalidate();
     }
     void invoke(int id) {
@@ -694,12 +752,13 @@ struct Studio::State {
             return;
         }
         if(id>=chooseLook && id<chooseLook+lookCount) {
-            if(id!=chooseCat && menu!=LookMenu::Other) return;
+            if(id<chooseLook+humanLookCount && menu!=LookMenu::Other) return;
             showMenu(LookMenu::Closed);
             prefs->look=Look(id-chooseLook);
             changed();
             return;
         }
+        if(!available(id)) return;
         if(menu!=LookMenu::Closed) showMenu(LookMenu::Closed);
         if(id>=thumb && id<thumb+clipCount) select(Clip(id-thumb));
         switch(id) {
@@ -725,7 +784,12 @@ struct Studio::State {
         case speed:speedIndex=(speedIndex+1)%int(ARRAYSIZE(speeds));break;
         case bones:showBones=!showBones;break;
         case reset:
-            yaw=prefs->look==Look::Cat?defaultYaw(prefs->look):0; pitch=4; zoom=1;resetFilm();
+            if(!flatLook()) {
+                yaw=prefs->look==Look::Cat?defaultYaw(prefs->look):0;
+                pitch=4;
+                resetFilm();
+            }
+            zoom=1;
             if(inPlay) { demoHeight=172; demo.reset(); experiment=Follow{}; }
             break;
         case background:theme=(theme+1)%3;break;
@@ -739,7 +803,7 @@ struct Studio::State {
     void updatePlay(double now) {
         const bool cat=prefs->look==Look::Cat;
         auto previous=pet.pose.clip;
-        pet=experiment.tick(now,probe,playBounds(),float(demoHeight),cat);
+        pet=experiment.tick(now,probe,playBounds(),float(demoHeight),prefs->look);
         if(demo && now-demoAt>info(*demo).seconds) demo.reset();
         if(!demo && pet.entered && (cat || previous!=pet.pose.clip)) sound(pet.pose.clip,cat);
         probe.pressLeft=probe.pressRight=probe.pressMiddle=false;
@@ -784,7 +848,8 @@ struct Studio::State {
             return;
         }
         // A release can arrive over a toolbar after a press in the playground.
-        const bool swapped=inPlay && prefs->look==Look::Cat && GetSystemMetrics(SM_SWAPBUTTON);
+        // Raw input on the desktop reports the physical sides of the mouse.
+        const bool swapped=inPlay && (prefs->look==Look::Cat || flatLook()) && GetSystemMetrics(SM_SWAPBUTTON);
         bool& left=swapped?probe.right:probe.left;
         bool& right=swapped?probe.left:probe.right;
         if(msg==WM_LBUTTONUP) left=false;
@@ -801,6 +866,14 @@ struct Studio::State {
             const bool pressLeft=msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK;
             const bool pressRight=msg==WM_RBUTTONDOWN || msg==WM_RBUTTONDBLCLK;
             const bool pressMiddle=msg==WM_MBUTTONDOWN || msg==WM_MBUTTONDBLCLK;
+            // Require a fresh press after a look switch released a captured drag.
+            carriedButtons&=wp;
+            if(pressLeft) carriedButtons&=~WPARAM(MK_LBUTTON);
+            if(pressRight) carriedButtons&=~WPARAM(MK_RBUTTON);
+            if(pressMiddle) carriedButtons&=~WPARAM(MK_MBUTTON);
+            left=left && !(carriedButtons&MK_LBUTTON);
+            right=right && !(carriedButtons&MK_RBUTTON);
+            probe.middle=probe.middle && !(carriedButtons&MK_MBUTTON);
             probe.pressLeft|=swapped?pressRight:pressLeft;
             probe.pressRight|=swapped?pressLeft:pressRight;
             probe.pressMiddle|=pressMiddle;
@@ -810,7 +883,7 @@ struct Studio::State {
                 invalidate();
             }
             if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) probe.wheel=GET_WHEEL_DELTA_WPARAM(wp);
-            // Only the physical left button starts a cat drag. Other controls
+            // Only the physical left button starts a pet drag. Other controls
             // continue to use the primary button chosen in Windows.
             if(swapped && (held==orbit || held==none)) {
                 if(pressRight) {
@@ -822,14 +895,15 @@ struct Studio::State {
             }
         }
         if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK) {
-            held=id;focus=id;
+            held=id;
+            if(menu==LookMenu::Closed) focus=id;
             lastX=x;lastY=y;
-            if(held!=none) SetCapture(hwnd);
+            if(held!=none && (held!=orbit || inPlay || !flatLook())) SetCapture(hwnd);
             if(id==scrub) { seek(x);invalidate(); }
             if(id==orbit&&!inPlay&&msg==WM_LBUTTONDBLCLK) invoke(reset);
         } else if(msg==WM_MOUSEMOVE) {
             if(held==scrub) { seek(x);invalidate(); }
-            if(held==orbit && !inPlay) {
+            if(held==orbit && !inPlay && !flatLook()) {
                 yaw=std::remainder(yaw+(x-lastX)*.57f,360.f);
                 pitch=std::clamp(pitch-(y-lastY)*.28f,-18.f,30.f);
                 lastX=x;lastY=y;invalidate();
@@ -838,7 +912,7 @@ struct Studio::State {
             int old=held;
             held=none;
             if(GetCapture()==hwnd) ReleaseCapture();
-            if(old==orbit&&!inPlay) resetFilm();
+            if(old==orbit && !inPlay && !flatLook()) resetFilm();
             else if(id==old && id!=scrub) invoke(id);
             invalidate();
         } else if(msg==WM_MOUSEWHEEL && id==orbit && !inPlay) {
@@ -847,7 +921,8 @@ struct Studio::State {
         }
     }
     void key(WPARAM vk) {
-        if(vk=='5') { invoke(chooseCat);return; }
+        if(vk=='5' || vk==VK_NUMPAD5) { invoke(chooseCat);return; }
+        if(vk=='6' || vk==VK_NUMPAD6) { invoke(chooseWhale);return; }
         if(menu!=LookMenu::Closed) {
             const bool other=menu==LookMenu::Other;
             if(other && vk>='1' && vk<WPARAM('1'+humanLookCount))
@@ -855,13 +930,19 @@ struct Studio::State {
             else if(vk==VK_ESCAPE || (other && vk==VK_LEFT && focus==chooseLook)) {
                 showMenu(other?LookMenu::Main:LookMenu::Closed);
                 if(other) focus=otherLooks;
+                tabMode=true;
             } else if(vk==VK_RETURN || vk==VK_SPACE || (vk==VK_RIGHT && focus==otherLooks)) {
+                tabMode=true;
                 invoke(focus);
             } else if(vk==VK_TAB || vk==VK_UP || vk==VK_DOWN || vk==VK_LEFT || vk==VK_RIGHT) {
                 bool reverse=vk==VK_UP || vk==VK_LEFT || (vk==VK_TAB && (GetKeyState(VK_SHIFT)&0x8000));
                 if(other)
                     focus=chooseLook+(focus-chooseLook+humanLookCount+(reverse?-1:1))%humanLookCount;
-                else focus=focus==chooseCat?otherLooks:chooseCat;
+                else {
+                    const int n=ARRAYSIZE(mainLookItems);
+                    const int i=int(std::find(std::begin(mainLookItems),std::end(mainLookItems),focus)-std::begin(mainLookItems));
+                    focus=mainLookItems[(i+n+(reverse?-1:1))%n];
+                }
                 tabMode=true;
                 invalidate();
             }
@@ -872,7 +953,9 @@ struct Studio::State {
             bool reverse=(GetKeyState(VK_SHIFT)&0x8000)!=0;
             if(hit.empty()) return;
             int n=int(hit.size()),i=it==hit.end()?(reverse?0:-1):int(it-hit.begin());
-            focus=hit[(i+(reverse?-1:1)+n)%n].id;
+            do i=(i+(reverse?-1:1)+n)%n;
+            while(!available(hit[i].id));
+            focus=hit[i].id;
             tabMode=true;
         } else if(vk==VK_RETURN && tabMode) invoke(focus);
         else if(vk==VK_ESCAPE) {
@@ -1000,7 +1083,7 @@ struct Studio::State {
         case WM_SETCURSOR:
             if(LOWORD(lp)==HTCLIENT) {
                 LPCWSTR cursor=IDC_ARROW;
-                if(s->hover==orbit) { if(!s->inPlay) cursor=IDC_SIZEALL; }
+                if(s->hover==orbit) { if(!s->inPlay && !s->flatLook()) cursor=IDC_SIZEALL; }
                 else if(s->hover==scrub) cursor=IDC_SIZEWE;
                 else if(s->hover!=none) cursor=IDC_HAND;
                 SetCursor(LoadCursorW(nullptr,cursor));return TRUE;
@@ -1058,7 +1141,7 @@ bool Studio::init(HINSTANCE instance,HICON icon,Renderer& renderer,Preferences& 
     return RegisterClassW(&wc)!=0;
 }
 void Studio::show() { state->reveal(); }
-void Studio::update() { state->invalidate(); }
+void Studio::update() { state->syncLook(); state->invalidate(); }
 HWND Studio::window() const { return state->hwnd; }
 void Studio::close() {
     if(state->hwnd) { DestroyWindow(state->hwnd);state->hwnd=nullptr; }
@@ -1073,10 +1156,15 @@ bool Studio::containsPointer() const {
 }
 
 #ifdef GEMINI_TEST
-bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int magnification) {
+bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int magnification,Look look) {
     if(clip<0 || clip>=clipCount || magnification<1 || magnification>3 || !(time>=0&&time<=1))
         return false;
     auto& s=*state;
+    if(look!=Look::Count) {
+        if(int(look)>=lookCount) return false;
+        s.prefs->look=look;
+    } else if(mode>=5 && mode<10) s.prefs->look=Look(mode-5);
+    s.syncLook();
     int w=int(designW)*magnification,h=int(designH)*magnification;
     s.selected=Clip(clip);
     s.phase=time;
@@ -1084,9 +1172,9 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
     s.theme=mode==3?2:0;
     s.showBones=mode==1;
     s.menu=mode==4?LookMenu::Main:mode==12?LookMenu::Other:LookMenu::Closed;
-    if(mode>=5&&mode<5+lookCount) s.prefs->look=Look(mode-5);
     s.yaw=s.defaultYaw(s.prefs->look);
-    if(mode==10 || mode==11) return s.exportFrames(filename,mode==11);
+    if(mode==10 || mode==11)
+        return s.exportFrames(filename,mode==11,s.prefs->look,s.viewYaw(),s.viewPitch());
     s.measure(w,h,float(magnification));
     if(s.inPlay) {
         s.probe={s.W*.38f,s.H*.36f};

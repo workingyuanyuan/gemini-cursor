@@ -1,5 +1,6 @@
 #include "renderer.h"
 #include "resource.h"
+#include "whale.h"
 #include <d3d11.h>
 #include <DirectXMath.h>
 #include <wrl/client.h>
@@ -91,7 +92,7 @@ struct Target {
             check(d->CreateTexture2D(&desc,nullptr,&out),"Create target texture");
             return out;
         };
-        auto color=texture(DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,samples);
+        auto color=texture(DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,samples);
         check(d->CreateRenderTargetView(color.Get(),nullptr,&albedo),"Pigment target");
         check(d->CreateShaderResourceView(color.Get(),nullptr,&pigment),"Pigment texture");
         auto z=texture(DXGI_FORMAT_R32_TYPELESS,D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE,samples);
@@ -126,12 +127,15 @@ struct Renderer::Impl {
         Track tracks[clipCount]{};
         std::vector<JointPoint> projected;
     } human,cat;
+    HINSTANCE resources=nullptr;
+    std::unique_ptr<Whale> whale;
     Model& current() { return look==Look::Cat ? cat : human; }
     std::wstring message;
     bool warp=false, ready=false;
     Look look=Look::Mist;
 
     void create(HINSTANCE module,bool forceSoftware) {
+        resources=module;
         const UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         D3D_FEATURE_LEVEL required=D3D_FEATURE_LEVEL_11_0;
         auto createDevice=[&](D3D_DRIVER_TYPE type) {
@@ -285,27 +289,37 @@ struct Renderer::Impl {
         // project below the floor, so pull back smoothly as the camera tips.
         if(look==Look::Cat)
             view.size*=.95f-.28f*std::abs(std::sin(shot.pitch));
-        poseFrame(pose,view,frame);
+        if(look==Look::Whale) {
+            if(!whale) whale=std::make_unique<Whale>(resources,device.Get());
+            whale->draw(target.albedo.Get(),pose,shot,ss);
+            frame.size={float(shot.width),float(shot.height),shot.size,0};
+            frame.playback={float(int(pose.clip)),pose.phase,shot.height*.5f+shot.size*.495f,1.f};
+            frame.options={float(shot.sticker),float(shot.effects),shot.width*.5f,float(int(look))};
+        } else {
+            poseFrame(pose,view,frame);
+        }
         frame.size.w=float(ss);
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
         ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
         ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
         ctx->RSSetState(raster.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         D3D11_VIEWPORT vp{0,0,float(target.w*ss),float(target.h*ss),0,1};
         ctx->RSSetViewports(1,&vp);
-        const float clear[4]={};
-        ctx->ClearRenderTargetView(target.albedo.Get(),clear);
-        ctx->ClearDepthStencilView(target.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
-        ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
-        auto& model=current();
-        const UINT stride=40,offset=0;
-        ctx->IASetInputLayout(layout.Get());
-        ctx->IASetVertexBuffers(0,1,model.vertices.GetAddressOf(),&stride,&offset);
-        ctx->IASetIndexBuffer(model.indices.Get(),DXGI_FORMAT_R32_UINT,0);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(skin.Get(),nullptr,0);
-        ctx->PSSetShader(paint.Get(),nullptr,0);
-        ctx->DrawIndexed(model.numIndices,0,0);
+        if(look!=Look::Whale) {
+            const float clear[4]={};
+            ctx->ClearRenderTargetView(target.albedo.Get(),clear);
+            ctx->ClearDepthStencilView(target.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
+            ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
+            auto& model=current();
+            const UINT stride=40,offset=0;
+            ctx->IASetInputLayout(layout.Get());
+            ctx->IASetVertexBuffers(0,1,model.vertices.GetAddressOf(),&stride,&offset);
+            ctx->IASetIndexBuffer(model.indices.Get(),DXGI_FORMAT_R32_UINT,0);
+            ctx->VSSetShader(skin.Get(),nullptr,0);
+            ctx->PSSetShader(paint.Get(),nullptr,0);
+            ctx->DrawIndexed(model.numIndices,0,0);
+        }
 
         ctx->IASetInputLayout(nullptr);
         ctx->OMSetRenderTargets(1,target.output.GetAddressOf(),nullptr);
@@ -359,7 +373,10 @@ const uint8_t* Renderer::draw(const Pose& pose,const Shot& view) {
         return nullptr;
     }
 }
-const std::vector<JointPoint>& Renderer::joints() const { return self->current().projected; }
+const std::vector<JointPoint>& Renderer::joints() const {
+    static const std::vector<JointPoint> none;
+    return self->look==Look::Whale ? none : self->current().projected;
+}
 const std::wstring& Renderer::error() const { return self->message; }
 bool Renderer::software() const { return self->warp; }
 

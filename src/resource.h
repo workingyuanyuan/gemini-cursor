@@ -9,3 +9,7 @@
 #define ID_SPIN 109
 #define ID_CAT 110
 #define ID_PAT 111
+#define ID_WHALE 112
+#define ID_WHALE_REST 113
+#define ID_WHALE_TURN 114
+#define ID_BUBBLE 115

@@ -178,6 +178,24 @@ float ringCoverage(int2 p,int radius) {
     return dot(1-step(.9999,axial),1)+dot(1-step(.9999,oblique),1);
 }
 
+// Direct2D has already composited these layers in premultiplied display space.
+// Add a narrow white keyline behind the desktop sprite only, before resolving.
+float4 decal(int2 p) {
+    float4 pixel=pigmentMap.Load(int3(p,0));
+    if(options.x>.5 && pixel.a<1) {
+        int r=max(1,(int)round((.008*size.z+.5)*size.w));
+        int d=max(1,(int)round(r*.707));
+        int2 a=int2(r,0),b=int2(0,r),c=int2(d,d),e=int2(d,-d);
+        float4 pos=float4(pigmentMap.Load(int3(p+a,0)).a,pigmentMap.Load(int3(p+b,0)).a,
+                          pigmentMap.Load(int3(p+c,0)).a,pigmentMap.Load(int3(p+e,0)).a);
+        float4 neg=float4(pigmentMap.Load(int3(p-a,0)).a,pigmentMap.Load(int3(p-b,0)).a,
+                          pigmentMap.Load(int3(p-c,0)).a,pigmentMap.Load(int3(p-e,0)).a);
+        float4 rim=max(pos,neg);
+        pixel+=max(max(rim.x,rim.y),max(rim.z,rim.w))*(1-pixel.a);
+    }
+    return pixel;
+}
+
 float4 ink(int2 p) {
     float z=depthAt(p);
     int style=(int)options.w;
@@ -281,13 +299,17 @@ float4 finish(float4 frag:SV_POSITION) : SV_Target {
     int2 p=int2(frag.xy)*int(size.w);
     float4 c=0;
     [loop] for(int j=0;j<int(size.w);j++) {
-        [loop] for(int i=0;i<int(size.w);i++) c+=ink(p+int2(i,j));
+        [loop] for(int i=0;i<int(size.w);i++) {
+            int2 q=p+int2(i,j);
+            if(options.w==5) c+=decal(q);
+            else c+=ink(q);
+        }
     }
     c/=size.w*size.w;
     float2 uv=(frag.xy-float2(options.z,playback.z))/size.z;
     float shadow=exp(-dot(uv*float2(6.,37.),uv*float2(6.,37.)))*.21*playback.w;
     c+=float4(.20,.095,.43,1)*shadow*(1-c.a);
-    if(options.y<.5) return c;
+    if(options.y<.5 || options.w==5) return c;
     uint id=(uint)playback.x;
     float t=playback.y;
     float wave=t*6.2831853;

@@ -30,7 +30,7 @@ int contactAudit(Renderer& r) {
             constexpr Region bounds{-2560,-1440,0,0};
             Pointer p{-1371,-650};
             p.rawButtons=true;
-            follow.tick(0,p,bounds,float(h),true);
+            follow.tick(0,p,bounds,float(h),Look::Cat);
             // The cursor can already be moving when a queued down edge arrives.
             p.hasPressPoint=true;
             p.pressX=p.x;
@@ -40,11 +40,11 @@ int contactAudit(Renderer& r) {
             p.pressLeft=clip==Clip::Left;
             p.pressRight=clip==Clip::Right;
             p.pressMiddle=clip==Clip::Both;
-            auto first=follow.tick(.1,p,bounds,float(h),true);
+            auto first=follow.tick(.1,p,bounds,float(h),Look::Cat);
             if(!first.entered || first.pose.clip!=clip) return 4;
             p={-1190,-570};
             for(double t:{.067,.083,.099}) {
-                auto pet=follow.tick(.1+t,p,bounds,float(h),true);
+                auto pet=follow.tick(.1+t,p,bounds,float(h),Look::Cat);
                 const auto* image=r.draw(pet.pose,{side,side,float(h),0,.055f,true,true});
                 if(!image) return 3;
                 placeStrike(pet,r.joints(),float(side),1.f,bounds);
@@ -112,8 +112,91 @@ int catAppearanceAudit(Renderer& r) {
     return failed;
 }
 
+int whaleAudit(Renderer& r) {
+    static_assert(int(Look::Whale)==5);
+    constexpr int size=80,side=2*((17*size+19)/20),bytes=side*side*4;
+    Shot shot{side,side,float(size),0,.055f,true,false};
+    Pose idle;
+    idle.phase=poster(Clip::Idle,Look::Whale);
+    auto draw=[&](const Pose& pose) {
+        auto px=r.draw(pose,shot);
+        if(!px) fprintf(stderr,"80 px render failed: %ls\n",r.error().c_str());
+        return px;
+    };
+    auto changed=[&](const std::vector<uint8_t>& before,const uint8_t* after) {
+        int count=0;
+        for(int i=0;i<bytes;i+=4) {
+            const auto* p=after+i;
+            if(std::max(p[3],before[i+3])>=128 &&
+               (!nearColor(p,before[i+2],before[i+1],before[i],24) ||
+                std::abs(int(p[3])-before[i+3])>24)) ++count;
+        }
+        return count;
+    };
+
+    // Reuse the desktop render target across the 3D -> 2D -> 3D switch.
+    r.setLook(Look::Cat);
+    const auto* px=draw(idle);
+    if(!px) return 3;
+    const auto joints=r.joints().size();
+    const std::vector<uint8_t> cat(px,px+bytes);
+    r.setLook(Look::Whale);
+    bool staleJoints=!r.joints().empty();
+    shot.sticker=false;
+    px=draw(idle);
+    if(!px) return 3;
+    const std::vector<uint8_t> plain(px,px+bytes);
+    shot.sticker=true;
+    px=draw(idle);
+    if(!px) return 3;
+    staleJoints|=!r.joints().empty();
+
+    int opaque=0,blue=0,skin=0,rim=0,invalid=0,edge=0;
+    for(int y=0;y<side;++y) for(int x=0;x<side;++x,px+=4) {
+        const int a=px[3],b=px[0],g=px[1],red=px[2];
+        if(a<std::max({b,g,red})) ++invalid;
+        if(a>10 && (x==0 || y==0 || x==side-1 || y==side-1)) ++edge;
+        if(a>=128 && plain[4*(y*side+x)+3]<32 && nearColor(px,a,a,a,12)) ++rim;
+        if(a<240) continue;
+        ++opaque;
+        if(b>=red+30 && b>=g+20) ++blue;
+        if(red>=210 && red>=g+12 && g>=140 && b>=120) ++skin;
+    }
+
+    Pose point;
+    point.clip=Clip::Right;
+    px=draw(point);
+    if(!px) return 3;
+    const std::vector<uint8_t> leadIn(px,px+bytes);
+    point.phase=.35f;
+    px=draw(point);
+    if(!px) return 3;
+    const int motion=changed(leadIn,px);
+
+    Pose look=idle;
+    look.gazeX=-1.f;
+    px=draw(look);
+    if(!px) return 3;
+    const std::vector<uint8_t> left(px,px+bytes);
+    look.gazeX=1.f;
+    px=draw(look);
+    if(!px) return 3;
+    const int gaze=changed(left,px);
+    staleJoints|=!r.joints().empty();
+
+    r.setLook(Look::Cat);
+    px=draw(idle);
+    if(!px) return 3;
+    const bool restored=joints>0 && r.joints().size()==joints && std::equal(cat.begin(),cat.end(),px);
+    printf("80 px whale: %d opaque, %d blue, %d skin, %d rim, %d edge, %d non-premultiplied, "
+           "%d motion and %d gaze pixels, stale joints %d, 3D restored %d\n",
+           opaque,blue,skin,rim,edge,invalid,motion,gaze,int(staleJoints),int(restored));
+    return opaque<size*size/6 || blue<opaque/5 || skin<opaque/100 || rim<size/2 ||
+           edge || invalid || motion<32 || gaze<32 || staleJoints || !restored;
+}
+
 // Exercise the entire raster pipeline, including the transparent fringe.  Check
-// every frame at the UI export rate, and oblique cameras at regular intervals.
+// every frame at the UI export rate and extreme views or poses at regular intervals.
 int audit(Renderer& r,int stride) {
     constexpr int side=168;
     int total=0,clipped=0,empty=0,invalid=0;
@@ -122,15 +205,23 @@ int audit(Renderer& r,int stride) {
         int n=int(std::round(30*clips[i].seconds));
         for(int j=0;j<lookCount;++j) {
             r.setLook(Look(j));
+            const bool whale=Look(j)==Look::Whale;
             for(int k=0;k<n;k+=stride) {
                 Pose pose;pose.clip=Clip(i);pose.phase=float(k)/n;
-                for(int q=0;q<(Look(j)==Look::Cat?10:9);++q) {
+                for(int q=0;q<(whale?3:(Look(j)==Look::Cat?10:9));++q) {
                     if(q && k%(stride*6)!=0 && !(Look(j)==Look::Cat && isStrike(pose.clip))) break;
+                    if(whale && q) {
+                        pose.gazeX=pose.lean=pose.direction=q==1?-1.f:1.f;
+                        pose.gazeY=-pose.gazeX;
+                    }
                     constexpr float yaw[]={-8,35,-68,110,178,0,-18,-120,156,-39};
                     constexpr float tilt[]={4,30,-18,30,-18,30,30,30,30,4};
                     constexpr float degree=.01745329252f;
                     auto px=r.draw(pose,{side,side,side*.82f,degree*yaw[q],degree*tilt[q],false,true});
-                    if(!px) return 3;
+                    if(!px) {
+                        fprintf(stderr,"Clip %d, style %d, frame %d, view %d: %ls\n",i,j,k,q,r.error().c_str());
+                        return 3;
+                    }
                     int pad=side;
                     for(int y=0;y<side;++y) for(int x=0;x<side;++x,px+=4) {
                         if(px[3]<std::max({px[0],px[1],px[2]})) ++invalid;
@@ -147,8 +238,8 @@ int audit(Renderer& r,int stride) {
         fflush(stdout);
     }
     printf("%d frames, %d clipped, %d empty, %d non-premultiplied pixels\n",total,clipped,empty,invalid);
-    const int appearance=catAppearanceAudit(r),contact=contactAudit(r);
-    return clipped||empty||invalid||appearance||contact;
+    const int appearance=catAppearanceAudit(r),contact=contactAudit(r),whale=whaleAudit(r);
+    return clipped||empty||invalid||appearance||contact||whale;
 }
 
 int wmain(int argc,wchar_t** argv) {
@@ -187,6 +278,9 @@ int wmain(int argc,wchar_t** argv) {
         Pose p;
         p.clip=Clip(grid?i:(tour?0:clip));
         p.phase=grid?poster(p.clip,style):(total==1?phase:float(i)/total);
+        if(argc>11) p.gazeX=std::clamp(float(_wtof(argv[11])),-1.f,1.f);
+        if(argc>12) p.gazeY=std::clamp(float(_wtof(argv[12])),-1.f,1.f);
+        if(argc>13) p.lean=std::clamp(float(_wtof(argv[13])),-1.f,1.f);
         Shot s{w,w,h,(angle+(tour?360.f*i/total:0))*.01745329252f,pitch*.01745329252f,sticker,true};
         auto px=r.draw(p,s);
         if(!px) { fwprintf(stderr,L"%ls\n",r.error().c_str());return 1; }

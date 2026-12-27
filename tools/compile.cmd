@@ -38,13 +38,14 @@ if "%~1"=="looks" (
 for %%s in (skinVertex canvasVertex) do fxc /nologo /WX /Ges /O3 /T vs_5_0 /E %%s /Fo %%s.cso ..\src\shading.hlsl || exit /b 1
 for %%s in (pigment finish) do fxc /nologo /WX /Ges /O3 /T ps_5_0 /E %%s /Fo %%s.cso ..\src\shading.hlsl || exit /b 1
 rc /nologo /I ..\src /fo gemini.res ..\src\gemini.rc || exit /b 1
+set "RENDER=..\src\follow.cpp ..\src\renderer.cpp ..\src\whale.cpp ..\src\export.cpp gemini.res"
 if "%~1"=="showcase" (
-  cl %CFLAGS% ..\tools\showcase.cpp ..\src\drawing.cpp ..\src\follow.cpp ..\src\renderer.cpp ..\src\export.cpp gemini.res /Fe:showcase.exe /link /incremental:no || exit /b 1
+  cl %CFLAGS% ..\tools\showcase.cpp ..\src\drawing.cpp %RENDER% /Fe:showcase.exe /link /incremental:no || exit /b 1
 ) else if "%~1"=="studio" (
-  cl %CFLAGS% /DGEMINI_TEST ..\tests\capture.cpp ..\src\drawing.cpp ..\src\studio.cpp ..\src\follow.cpp ..\src\renderer.cpp ..\src\export.cpp gemini.res user32.lib /Fe:studio-test.exe /link /incremental:no || exit /b 1
+  cl %CFLAGS% /DGEMINI_TEST ..\tests\capture.cpp ..\src\drawing.cpp ..\src\studio.cpp %RENDER% user32.lib /Fe:studio-test.exe /link /incremental:no || exit /b 1
 ) else if "%~1"=="render" (
-  cl %CFLAGS% ..\tests\render.cpp ..\src\follow.cpp ..\src\renderer.cpp ..\src\export.cpp gemini.res /Fe:render.exe /link /incremental:no || exit /b 1
+  cl %CFLAGS% ..\tests\render.cpp %RENDER% /Fe:render.exe /link /incremental:no || exit /b 1
 ) else (
-  cl %CFLAGS% ..\src\main.cpp ..\src\desktop.cpp ..\src\studio.cpp ..\src\drawing.cpp ..\src\renderer.cpp ..\src\follow.cpp ..\src\export.cpp gemini.res /Fe:..\dist\GeminiCursor.exe /link /machine:x64 /subsystem:windows /incremental:no || exit /b 1
+  cl %CFLAGS% ..\src\main.cpp ..\src\desktop.cpp ..\src\studio.cpp ..\src\drawing.cpp %RENDER% /Fe:..\dist\GeminiCursor.exe /link /machine:x64 /subsystem:windows /incremental:no || exit /b 1
 )
 exit /b 0

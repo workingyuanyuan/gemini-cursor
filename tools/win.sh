@@ -36,7 +36,7 @@ cp tools/compile.cmd tools/*.cpp tools/*.hlsl "$stage/tools/"
 if [[ "$target" == smoke ]]; then cp dist/GeminiCursor.exe "$stage/dist/"; fi
 if [[ "$target" != test && "$target" != smoke ]]; then
   cp build/{gemini,cat}.bin "$stage/build/"
-  cp art/*.ico art/*.wav "$stage/art/"
+  cp art/*.ico art/*.wav art/DeepSeek*.png "$stage/art/"
 fi
 (cd "$stage" && /mnt/c/Windows/System32/cmd.exe /d /c tools\\compile.cmd "$target")
 if [[ "$target" == app ]]; then cp "$stage/dist/GeminiCursor.exe" dist/; fi

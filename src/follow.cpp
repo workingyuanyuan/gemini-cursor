@@ -30,8 +30,12 @@ float smoothStep(double progress) {
     return t*t*(3.f-2.f*t);
 }
 
-float phaseAt(Clip clip, double age) {
+float phaseAt(Clip clip, double age, Look look) {
     const double phase=age/info(clip).seconds;
+    if (look==Look::Whale && restIntro(clip)>0 && phase>=1) {
+        const double start=restIntro(clip);
+        return static_cast<float>(start+std::fmod(phase-1.,1.-start));
+    }
     if (oneShot(clip) || clip==Clip::Sit || clip==Clip::Doze)
         return static_cast<float>(std::min(phase, 1.0));
     return static_cast<float>(std::fmod(phase, 1.0));
@@ -110,7 +114,7 @@ int Follow::Axis::choose(double now, float negativeRoom, float positiveRoom, flo
 }
 
 void Follow::queue(Clip clip, double now, float direction) {
-    if (cat_)
+    if (look_==Look::Cat)
         pendingCount_=0;
     if (clip==Clip::Scroll && pendingCount_>0 && pending_[pendingCount_-1].clip==Clip::Scroll) {
         pending_[pendingCount_-1]={clip, now, direction};
@@ -187,7 +191,7 @@ Clip Follow::detectShake(double now, float elapsed, const Pointer& p, float heig
 void Follow::enter(Clip clip, double now, float direction) {
     Pose& pose=companion_.pose;
     pose.previous=pose.clip;
-    pose.previousPhase=phaseAt(pose.previous, now-clipAt_);
+    pose.previousPhase=phaseAt(pose.previous, now-clipAt_, look_);
     previousAt_=clipAt_;
     clipAt_=now;
     pose.clip=clip;
@@ -199,7 +203,7 @@ void Follow::enter(Clip clip, double now, float direction) {
 }
 
 bool Follow::contactTarget(double now,float& x,float& y,bool incoming) const {
-    if(!cat_) return false;
+    if(look_!=Look::Cat) return false;
     const bool recovering=isStrike(companion_.pose.clip) && now<clipAt_+strikeRelease;
     if(!recovering || now>=clipAt_+strikeHold) {
         for(const auto& strike:strikes_) {
@@ -216,10 +220,11 @@ bool Follow::contactTarget(double now,float& x,float& y,bool incoming) const {
     return true;
 }
 
-Companion Follow::tick(double now, const Pointer& p, Region bounds, float height, bool cat) {
-    if (initialized_ && cat!=cat_)
+Companion Follow::tick(double now, const Pointer& p, Region bounds, float height, Look look) {
+    const bool cat=look==Look::Cat;
+    if (initialized_ && look_!=look && (int(look_)>=humanLookCount || int(look)>=humanLookCount))
         *this=Follow{};
-    cat_=cat;
+    look_=look;
     height=std::max(1.f, height);
     bounds.right=std::max(bounds.left, bounds.right);
     bounds.bottom=std::max(bounds.top, bounds.bottom);
@@ -392,8 +397,8 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     while (strikes_.size()>2)
         strikes_.pop_front();
     const double clipAge=now-clipAt_;
-    pose.phase=phaseAt(pose.clip, clipAge);
-    pose.previousPhase=phaseAt(pose.previous, now-previousAt_);
+    pose.phase=phaseAt(pose.clip, clipAge, look_);
+    pose.previousPhase=phaseAt(pose.previous, now-previousAt_, look_);
     const bool catStrike=cat && isStrike(pose.clip);
     const float blendTime=catStrike ? .025f : oneShot(pose.clip) ? .10f : .17f;
     pose.blend=pose.clip==pose.previous && clipAt_==previousAt_ ? 1.f : smoothStep(clipAge/blendTime);

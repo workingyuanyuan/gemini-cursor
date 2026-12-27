@@ -8,7 +8,7 @@ class Follow {
 public:
     // Call once per tick with monotonically increasing seconds, target monitor work area,
     // and nominal standing character height in physical pixels. Can reset via Follow{}.
-    Companion tick(double now, const Pointer& p, Region bounds, float height, bool cat=false);
+    Companion tick(double now, const Pointer& p, Region bounds, float height, Look look=Look::Mist);
     // Choose monitor and DPI using the latched press through recovery.
     bool contactTarget(double now,float& x,float& y,bool incoming=false) const;
 private:
@@ -45,5 +45,6 @@ private:
     std::deque<Strike> strikes_;
     std::size_t pendingCount_=0;
     bool initialized_=false, leftHeld_=false, rightHeld_=false, middleHeld_=false;
-    bool cat_=false, dragging_=false, clickRecorded_=false, wheelRecorded_=false;
+    Look look_=Look::Mist;
+    bool dragging_=false, clickRecorded_=false, wheelRecorded_=false;
 };

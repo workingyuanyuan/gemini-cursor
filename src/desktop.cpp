@@ -21,6 +21,7 @@ constexpr UINT trayMessage = WM_APP + 80;
 constexpr UINT_PTR frameTimer = 1;
 constexpr UINT activeMs = 15;
 constexpr int sizes[] = {80, 104, 128, 160, 200};
+constexpr Look mainLooks[] = {Look::Cat, Look::Whale};
 enum Command : int {
     studio = openStudioCommand, visibility, sound, fullscreen, quit, otherLooks, styleBase = 1010, sizeBase = 1000
 };
@@ -195,10 +196,10 @@ struct Desktop::State {
         SetMenuDefaultItem(menu, studio, FALSE);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, flag(prefs->visible), visibility, L"顯示 Gemini(&V)");
-        constexpr int cat=int(Look::Cat);
-        AppendMenuW(looks,flag(prefs->look==Look::Cat),styleBase+cat,lookNames[cat]);
+        for (Look look : mainLooks)
+            AppendMenuW(looks, flag(prefs->look == look), styleBase + int(look), lookNames[int(look)]);
         // A native cascading submenu opens on hover. Wait for explicit activation instead.
-        AppendMenuW(looks,flag(prefs->look!=Look::Cat),otherLooks,L"其他…");
+        AppendMenuW(looks,flag(int(prefs->look)<humanLookCount),otherLooks,L"其他…");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(looks), L"角色風格(&L)");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(heights), L"角色高度(&H)");
         AppendMenuW(menu, flag(prefs->sound), sound, L"音效(&S)");
@@ -313,7 +314,7 @@ struct Desktop::State {
         const int height = MulDiv(prefs->height, int(dpi), 96);
         const int side = 2 * ((17 * height + 19) / 20);
         const bool cat = prefs->look == Look::Cat;
-        Companion pet = follow.tick(now, p, bounds, float(height), cat);
+        Companion pet = follow.tick(now, p, bounds, float(height), prefs->look);
         if (!surface.resize(side)) return pause(500);
         const bool cue = pet.entered && prefs->sound;
         if (cat && cue) service.cue(pet.pose.clip);
@@ -348,7 +349,7 @@ struct Desktop::State {
             // Save the row before the first menu closes, including for keyboard users.
             if(self->menuOpen && LOWORD(wp)==otherLooks && lp) {
                 RECT row{};
-                if(GetMenuItemRect(nullptr,reinterpret_cast<HMENU>(lp),1,&row))
+                if(GetMenuItemRect(nullptr,reinterpret_cast<HMENU>(lp),ARRAYSIZE(mainLooks),&row))
                     self->otherAnchor={row.left,row.top};
             }
             break;

@@ -14,7 +14,7 @@ public:
     bool containsPointer() const;
     HWND window() const;
 #ifdef GEMINI_TEST
-    bool snapshot(const wchar_t* file, int mode, int clip, float phase, int scale);
+    bool snapshot(const wchar_t* file, int mode, int clip, float phase, int scale, Look look=Look::Count);
 #endif
 private:
     struct State;

@@ -1,4 +1,4 @@
-// Render a silent motion comparison from the production rig and follower. The
+// Render a silent motion comparison from the production renderer and follower. The
 // timeline is deterministic. No recording of the desktop or real input is used.
 #include "drawing.h"
 #include "renderer.h"
@@ -16,30 +16,23 @@
 
 using namespace art;
 namespace {
-constexpr int width=1440,height=810,fps=60;
+constexpr int width=1600,height=900,fps=60;
 constexpr int count=21*fps;
 constexpr float rad=.01745329252f;
-constexpr Region trackingBounds{64,130,width-64,height-119};
+constexpr Region trackingBounds{64,130,width-64,height-130};
 float ease(float t,float a,float b) {
     float f=std::clamp((t-a)/(b-a),0.f,1.f);
     return f*f*(3-2*f);
 }
 float interval(float t,float a,float b) {return std::clamp((t-a)/(b-a),0.f,1.f);}
-void scene(Canvas& g,float t,const wchar_t* label,bool night=false) {
+void scene(Canvas& g,const wchar_t* label,bool night=false) {
     g.wash(box(0,0,width,height),color(night?0x181a36:0xf3f6ff),color(night?0x332243:0xfaedfe),0);
-    g.halo(585,268,1040,660,color(night?0x3d4166:0xffffff,.65f));
-    for(int i=0;i<72;++i) {
-        float x=float(51+i*631%1360),y=float(109+i*199%641);
-        float a=.46f+.22f*std::sin(t*1.8f+i*2.15f);
-        auto tint=color(night?(i%2?0xa7a3ff:0xfbdfff):(i%2?0xa99df4:0xe3a7db),a);
-        if(i%8==7) g.star(x,y,6.f+std::sin(i+t)*1.7f,tint);
-        else g.dot(x,y,float(1+i%2),tint);
-    }
+    g.halo(width/2.f,295,1160,735,color(night?0x3d4166:0xffffff,.65f));
     g.prism(69,58,21);
     g.star(89,43,4,color(0xffbd64));
     g.text(L"Gemini cursor",box(103,23,355,70),32,color(night?0xffffff:0x262342),700,false,true);
     auto fg=color(night?0xeceaff:0x6352b6);
-    g.text(label,box(974,25,435,66),22,fg,600,true);
+    g.text(label,box(width-370,25,335,66),22,fg,600,true);
     g.line(47,103,width-47,103,color(night?0xe2dafa:0x756eab,.20f),1.2f);
 }
 Pose action(Clip clip,float phase) {
@@ -73,9 +66,7 @@ struct Film {
         return b;
     }
     void styleStudy(Canvas& g,float t) {
-        scene(g,t,L"角色風格");
-        g.rect(box(39,572,1362,203),color(0x22233d),27);
-        g.halo(720,665,735,155,color(0x4d416c,.48f));
+        scene(g,L"角色風格");
         Pose p=action(Clip::Idle,t/4+.105f);
         float yaw=-9+34*std::sin(t*.82f);
         auto next=[&](float start,Clip clip,float phase) {
@@ -90,33 +81,44 @@ struct Film {
         next(slashAt,Clip::Right,interval(t,slashAt,slashAt+info(Clip::Right).seconds));
         next(2.10f,Clip::Run,std::fmod((t-2.1f)/.55f,1.f));
         next(4.30f,Clip::Meow,interval(t,4.3f,5.77f));
-        constexpr float spacing=(width-80.f)/lookCount;
+        constexpr int columns=3;
+        constexpr float margin=48,gap=20,cardHeight=366;
+        constexpr float cardWidth=(width-2*margin-(columns-1)*gap)/columns;
         for(int k=0;k<lookCount;++k) {
             const Look look=Look(k);
+            const bool cat=look==Look::Cat,whale=look==Look::Whale;
             Pose pose=p;
-            const float angle=look==Look::Cat?-39+6*std::sin(t*.82f):yaw;
-            if(look==Look::Cat && isStrike(pose.clip)) pose.blend=ease(t,slashAt,slashAt+.04f);
-            float x=40+(k+.5f)*spacing;
-            if(k) g.line(x-spacing/2,155,x-spacing/2,548,color(0x6a65b8,.13f),1.2f);
-            auto b=model(g,look,pose,380,304,angle,false);
-            g.image(b.Get(),box(x-190,119,380,380));
-            float y=526;
-            g.rect(box(x-80,y-18,36,36),color(0x7662d6),10);
-            g.text(std::to_wstring(k+1),box(x-80,y-18,36,36),21,color(0xffffff),700,true,true);
-            g.text(lookNames[k],box(x-37,y-25,123,50),24,color(0x332b54),700,true);
-            auto mini=model(g,look,pose,184,128,angle,true);
-            g.image(mini.Get(),box(x-122,576,184,184));
-            auto tiny=model(g,look,pose,112,80,angle,true);
-            g.image(tiny.Get(),box(x+25,636,112,112));
-            g.text(L"128 px",box(x-72,739,84,26),15,color(0xcdc8ed),500,true,true);
-            g.text(L"80 px",box(x+38,739,84,26),15,color(0xcdc8ed),500,true,true);
+            const float angle=whale?0.f:cat?-39+6*std::sin(t*.82f):yaw;
+            if(cat && isStrike(pose.clip)) pose.blend=ease(t,slashAt,slashAt+.04f);
+
+            const float x=margin+(k%columns)*(cardWidth+gap);
+            const float y=125+(k/columns)*(cardHeight+gap);
+            const auto card=box(x,y,cardWidth,cardHeight);
+            g.rect(card,color(cat?0xf9f4ff:whale?0xf1f7ff:0xffffff),20);
+            g.border(card,20,color(cat?0xd9ccea:whale?0xcbdef6:0xe6e0f0));
+            g.text(lookNames[k],box(x+24,y+12,270,44),25,
+                   color(cat?0x553e84:whale?0x234b80:0x332b54),700);
+
+            const auto samples=box(x+302,y+14,cardWidth-316,cardHeight-28);
+            g.rect(samples,color(cat?0xeee4fa:whale?0xe2eefd:0xf3f1f8),14);
+            auto draw=[&](float cx,float cy,int side,float h,bool sticker) {
+                auto b=model(g,look,pose,side,h,angle,sticker);
+                g.image(b.Get(),box(cx-side/2,cy-side/2,float(side),float(side)));
+            };
+            draw(x+155,y+203,398,254,false);
+            const float sampleX=midX(samples);
+            draw(sampleX,y+97,218,128,true);
+            draw(sampleX,y+258,136,80,true);
+            const auto caption=color(0x5f5476);
+            g.text(L"128 px",box(sampleX-42,y+170,84,24),15,caption,600,true,true);
+            g.text(L"80 px",box(sampleX-42,y+308,84,24),15,caption,600,true,true);
         }
     }
     void inputs(int n) {
         float t=float(n)/fps;
         mouse={};
-        mouse.x=240+235*ease(t,0,1.12f)+612*ease(t,1.12f,2.10f)-520*ease(t,4.38f,5.6f);
-        mouse.y=249+70*ease(t,0,1.36f)+66*ease(t,1.5f,2.1f)-90*ease(t,4.38f,5.6f);
+        mouse.x=width/2.f-480+235*ease(t,0,1.12f)+612*ease(t,1.12f,2.10f)-520*ease(t,4.38f,5.6f);
+        mouse.y=height/2.f-156+70*ease(t,0,1.36f)+66*ease(t,1.5f,2.1f)-90*ease(t,4.38f,5.6f);
         mouse.pressRight=n==135;
         mouse.pressMiddle=n==183;
         mouse.wheel=n==231?120:0;
@@ -135,11 +137,11 @@ struct Film {
         else if(n<273) cue=L"捲動滾輪";
         else if(t<6.2f) cue=L"按住左鍵拖曳";
         else cue=L"按兩下左鍵";
-        pet=follow.tick(t,mouse,trackingBounds,214,true);
+        pet=follow.tick(t,mouse,trackingBounds,214,Look::Cat);
     }
     void tracking(Canvas& g,float t) {
         const auto title=std::wstring(L"游標跟隨     ／     ")+lookNames[int(Look::Cat)];
-        scene(g,t,title.c_str(),true);
+        scene(g,title.c_str(),true);
         constexpr int side=364;
         auto b=model(g,Look::Cat,pet.pose,side,214,0,true);
         auto displayed=pet;
@@ -157,13 +159,14 @@ struct Film {
         };
         arrow(1.4f,color(0x100d24));x+=3;y+=5;
         arrow(1.06f,color(mouse.left?0xffcc85:0xffffff));
-        g.line(505,704,935,704,color(0x9184c8,.45f),1.f);
-        g.text(cue,box(446,718,240,56),24,color(0xeeeaff),600,true);
-        g.prism(720,745,13);
-        g.text(clipName(pet.pose.clip,Look::Cat),box(754,718,240,56),24,color(0xc1beff),700,true);
+        constexpr float middle=width/2.f, captionY=height-92.f;
+        g.line(middle-215,captionY-14,middle+215,captionY-14,color(0x9184c8,.45f),1.f);
+        g.text(cue,box(middle-274,captionY,240,56),24,color(0xeeeaff),600,true);
+        g.prism(middle,captionY+27,13);
+        g.text(clipName(pet.pose.clip,Look::Cat),box(middle+34,captionY,240,56),24,color(0xc1beff),700,true);
     }
     void rig(Canvas& g,float t) {
-        scene(g,t,L"骨架     ／     16 組動作");
+        scene(g,L"骨架     ／     16 組動作");
         Pose p=action(Clip::Walk,std::fmod(t/.93f,1.f));
         if(t>=4.9f) {
             p.previous=Clip::Walk;
@@ -173,13 +176,13 @@ struct Film {
             p.blend=ease(t,4.9f,4.94f);
         }
         float yaw=-39+360*ease(t,.25f,4.82f);
-        constexpr float y=402,side=680;
-        auto modelImage=model(g,Look::Cat,p,int(side),512,yaw,false);
+        constexpr float y=height/2.f,side=752;
+        auto modelImage=model(g,Look::Cat,p,int(side),560,yaw,false);
         for(int i=0;i<2;++i) {
-            float x=i?1054.f:386.f;
-            g.halo(x,y,337,335,color(0xffffff,.8f));
-            g.ring(x,y,316,214,color(0xaaa2e2,.25f),1.4f,23);
-            g.ring(x,y,308,237,color(0xaaa2e2,.22f),1.4f,-22);
+            float x=width*(i?.735f:.265f);
+            g.halo(x,y,374,369,color(0xffffff,.8f));
+            g.ring(x,y,350,237,color(0xaaa2e2,.25f),1.4f,23);
+            g.ring(x,y,340,262,color(0xaaa2e2,.22f),1.4f,-22);
             g.image(modelImage.Get(),box(x-side/2,y-side/2,side,side),i?.50f:1.f);
             if(i) {
                 const auto& j=gpu.joints();
@@ -196,17 +199,17 @@ struct Film {
                     g.dot(u.x,u.y,5,color(0x362552));g.dot(u.x,u.y,3,color(0xffffff));
                 }
             }
-            g.text(i?L"骨架":lookNames[int(Look::Cat)],box(x-135,704,270,56),25,color(0x423764),700,true);
+            g.text(i?L"骨架":lookNames[int(Look::Cat)],box(x-135,height-96,270,56),25,color(0x423764),700,true);
         }
     }
-    bool render(int n) {
+    bool render(int n,bool progress) {
         target->BeginDraw();
         Canvas g(type,target.Get());
         const float t=float(n)/fps;
         if(t<6) styleStudy(g,t);
         else if(t<14) tracking(g,t-6);
         else rig(g,t-14);
-        g.rect(box(0,height-4,width*(float(n+1)/count),4),color(0x9d82f7));
+        if(progress) g.rect(box(0,height-4,width*(float(n+1)/count),4),color(0x9d82f7));
         if(FAILED(target->EndDraw()) ||
            FAILED(surface->CopyPixels(nullptr,width*4,UINT(pixels.size()),pixels.data()))) return false;
         if(t>=6 && t<14) {
@@ -236,7 +239,7 @@ int wmain(int argc,wchar_t** argv) {
         for(int n=0;n<count;++n) {
             if(n>=6*fps && n<14*fps) film.inputs(n-6*fps);
             if(frame>=0 && frame!=n) continue;
-            if(!film.render(n)) return 4;
+            if(!film.render(n,frame<0)) return 4;
             if(frame>=0) {
                 if(!writePng(argv[2],film.pixels.data(),width,height)) return 5;
             } else if(fwrite(film.pixels.data(),1,film.pixels.size(),stdout)!=film.pixels.size()) return 6;

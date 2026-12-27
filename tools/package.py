@@ -67,8 +67,11 @@ def assemble():
     program=exe.read_bytes()
     pe=struct.unpack_from('<I',program,60)[0]
     check(program[pe:pe+6]==b'PE\x00\x00d\x86','Expected Windows AMD64 binary')
-    for sound in ('click','meow','spin','pat'):
+    for sound in ('click','meow','spin','pat','bubble'):
         check((ROOT/f'art/{sound}.wav').read_bytes() in program,f'Stale {sound} sound')
+    whale=[ROOT/'art'/f'DeepSeek{pose}.png' for pose in ('','-rest','-turn')]
+    for png in whale:
+        check(png.read_bytes() in program,f'Stale artwork in executable: {png.name}')
     glbs=[ROOT/'models/Gemini.glb']+[
         DIST/f'looks/{i:02}-Gemini-{name}.glb' for i,(name,_) in enumerate(LOOKS,1)]
     cat=ROOT/'models/GeminiCat.glb'
@@ -77,11 +80,13 @@ def assemble():
     check(cat_motions==motions,'Cat clips must match Gemini in name and order')
     payload=[(exe,exe.name),(DIST/'Gemini-cursor.mp4','Gemini-cursor.mp4'),
              (ROOT/'docs/GeminiCat.mp4','GeminiCat.mp4'),
+             (ROOT/'docs/DeepSeek.mp4','DeepSeek.mp4'),
              (DIST/'Gemini-looks.png','Gemini-looks.png'),
              (ROOT/'art/Gemini-turnaround.png','Art/Gemini-turnaround.png'),
              (ROOT/'docs/Studio.png','Art/Studio.png'),(ROOT/'docs/Skeleton.png','Art/Skeleton.png'),
              (ROOT/'models/Gemini.blend','Models/Gemini.blend'),
              (cat.with_suffix('.blend'),'Models/GeminiCat.blend')]
+    payload.extend((path,'Art/'+path.name) for path in whale)
     payload.extend((path,'Models/'+path.name) for path in [*glbs,cat])
     guide=(ROOT/'docs/Guide.txt').read_text(encoding='utf-8').replace('\n','\r\n').encode('utf-8-sig')
     temp=ARCHIVE.with_suffix('.part')

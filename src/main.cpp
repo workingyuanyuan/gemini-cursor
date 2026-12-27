@@ -34,9 +34,9 @@ struct Settings {
         int h=read(L"Size",128);
         for(int size:{80,104,128,160,200}) if(size==h) prefs.height=h;
         int style=read(L"Style",int(prefs.look));
-        // Older versions also saved the old default as a human style.
-        // Restore a human only after it has been chosen from the new menu.
-        if(read(L"OtherLooks",0) && style>=0 && style<humanLookCount)
+        // Older versions saved a human default, so only restore those looks
+        // when the user has explicitly selected one from Other.
+        if(style==int(Look::Whale) || (style>=0 && style<humanLookCount && read(L"OtherLooks",0)))
             prefs.look=Look(style);
         prefs.sound=read(L"Sound",0)!=0;
         prefs.hideFullscreen=read(L"HideFullScreen",1)!=0;
@@ -50,18 +50,19 @@ struct Settings {
         };
         write(L"Size",prefs.height);
         write(L"Style",int(prefs.look));
-        write(L"OtherLooks",prefs.look!=Look::Cat);
+        if(int(prefs.look)<humanLookCount) write(L"OtherLooks",1);
+        else WritePrivateProfileStringW(section,L"OtherLooks",nullptr,path.c_str());
         write(L"Sound",prefs.sound);
         write(L"HideFullScreen",prefs.hideFullscreen);
     }
 };
 
-void chime(HINSTANCE module, Clip clip, bool cat) {
+void chime(HINSTANCE module, Clip clip, Look look) {
     int cue=0;
     switch(clip) {
-    case Clip::Left:case Clip::Right:case Clip::Both:cue=cat?ID_PAT:ID_CLICK;break;
+    case Clip::Left:case Clip::Right:case Clip::Both:cue=look==Look::Cat?ID_PAT:ID_CLICK;break;
     case Clip::Spin:case Clip::Tumble:case Clip::Scroll:cue=ID_SPIN;break;
-    case Clip::Meow:cue=ID_MEOW;break;
+    case Clip::Meow:cue=look==Look::Whale?ID_BUBBLE:ID_MEOW;break;
     default:return;
     }
     // Restart the click sample on each cat strike so its peak follows the paw.
@@ -87,7 +88,7 @@ int run(HINSTANCE module,bool openStudio) {
         if(!prefs.sound) PlaySoundW(nullptr,nullptr,0);
         studio.update(); pet.refresh();
     };
-    auto sound=[&](Clip clip) { if(prefs.sound) chime(module,clip,prefs.look==Look::Cat); };
+    auto sound=[&](Clip clip) { if(prefs.sound) chime(module,clip,prefs.look); };
     if(!studio.init(module,icon,gpu,prefs,changed,sound)) {
         MessageBoxW(nullptr,L"無法啟動 Direct2D 工作室。",appName,MB_ICONERROR);
         return 3;
