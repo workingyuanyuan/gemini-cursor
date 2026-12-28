@@ -6,6 +6,7 @@
 #include <dwmapi.h>
 #include <commdlg.h>
 #include <wincodec.h>
+#include <wtsapi32.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -15,6 +16,7 @@
 
 #pragma comment(lib,"dwmapi.lib")
 #pragma comment(lib,"comdlg32.lib")
+#pragma comment(lib,"wtsapi32.lib")
 using namespace art;
 namespace {
 constexpr wchar_t studioClass[]=L"GeminiCursor.Studio";
@@ -90,6 +92,7 @@ struct Studio::State {
     Preferences* prefs=nullptr;
     std::function<void()> changed;
     std::function<void(Clip)> cue;
+    std::function<void()> onLeave;
 
     Typeface style;
     ComPtr<ID2D1HwndRenderTarget> target;
@@ -105,7 +108,8 @@ struct Studio::State {
     int hover=none,held=none,speedIndex=2,theme=0,focus=none;
     float phase=.13f,yaw=-8,pitch=4,zoom=1;
     bool inPlay=false,playing=true,showBones=false,tracking=false,tabMode=false;
-    bool modal=false, rightCapture=false, classRegistered=false;
+    bool modal=false, rightCapture=false, classRegistered=false, locked=false, wtsRegistered=false;
+    UINT timerInterval=0;
     WPARAM carriedButtons=0;
     double tickAt=0,toastAt=0,lastSound=0,retryPaintAt=0;
     std::wstring toast;
@@ -126,6 +130,24 @@ struct Studio::State {
     }
     void resetFilm() { for(auto& b:film) b.Reset(); }
     void invalidate() { if(hwnd && IsWindowVisible(hwnd)) InvalidateRect(hwnd,nullptr,FALSE); }
+    void syncTimer(std::optional<bool> showing=std::nullopt) {
+        if(!hwnd) { timerInterval=0; return; }
+        const bool visible=showing.value_or(IsWindowVisible(hwnd)!=FALSE) && !IsIconic(hwnd);
+        const bool active=visible && !locked && (playing || inPlay || !toast.empty() || retryPaintAt!=0);
+        if(!active) {
+            if(timerInterval!=0) { KillTimer(hwnd,1); timerInterval=0; }
+            return;
+        }
+        UINT delay=renderer->software()?63:16;
+        if(inPlay && !demo.has_value() && toast.empty() && retryPaintAt==0) {
+            const UINT floorMs=renderer->software()?32:16;
+            delay=std::max(floorMs,UINT(1000/std::clamp(pet.fps,1,60)-1));
+        }
+        if(timerInterval!=delay) {
+            if(timerInterval==0) tickAt=clockTime();
+            if(SetTimer(hwnd,1,delay,nullptr)) timerInterval=delay;
+        }
+    }
     bool flatLook() const { return prefs->look==Look::Whale; }
     float viewYaw() const { return flatLook()?0.f:yaw*rad; }
     float viewPitch() const { return flatLook()?0.f:pitch*rad; }
@@ -150,7 +172,7 @@ struct Studio::State {
             updatePlay(clockTime());
         }
     }
-    void message(const std::wstring& text) { toast=text; toastAt=clockTime(); invalidate(); }
+    void message(const std::wstring& text) { toast=text; toastAt=clockTime(); syncTimer(); invalidate(); }
     bool hovered(int id) const { return hover==id || (tabMode && focus==id); }
     void hotspot(int id,Rect r) { hit.push_back({id,r}); }
     bool available(int id) const {
@@ -701,6 +723,7 @@ struct Studio::State {
         GetClientRect(hwnd,&r);
         measure(r.right,r.bottom,GetDpiForWindow(hwnd)/96.f);
         if(inPlay) updatePlay(tickAt);
+        syncTimer();
         invalidate();
     }
     void select(Clip key) {
@@ -714,6 +737,7 @@ struct Studio::State {
             tickAt=clockTime();
             resetFilm();
         }
+        syncTimer();
         sound(key);
     }
     void step(int direction) {
@@ -721,12 +745,14 @@ struct Studio::State {
         int n=int(frameCount(selected));
         int frame=std::clamp(int(phase*n+.0001f),0,n-1);
         phase=float((frame+direction+n)%n)/n;
+        syncTimer();
     }
     void seek(float x) {
         float amount=(x-timeline.left-3)/(timeline.right-timeline.left-8);
         const float n=frameCount(selected);
         phase=std::clamp(floorf(amount*n),0.f,n-1)/n;
         playing=false;
+        syncTimer();
     }
     void showMenu(LookMenu level) {
         menu=level;
@@ -792,6 +818,7 @@ struct Studio::State {
         case exportStill:save(false);break;
         case exportSheet:save(true);break;
         }
+        syncTimer();
         invalidate();
     }
     void updatePlay(double now) {
@@ -805,7 +832,10 @@ struct Studio::State {
         probe.wheel=0;
     }
     void tick() {
-        if(!IsWindowVisible(hwnd) || IsIconic(hwnd) || modal) return;
+        if(!IsWindowVisible(hwnd) || IsIconic(hwnd) || locked || modal) {
+            if(!modal) syncTimer();
+            return;
+        }
         double now=clockTime();
         const double elapsed=std::clamp(now-tickAt,0.,.15);
         tickAt=now;
@@ -820,6 +850,7 @@ struct Studio::State {
             phase=std::fmod(phase+float(elapsed)*speeds[speedIndex]/info(selected).seconds,1.f);
         if(!toast.empty() && now-toastAt>2.6) { toast.clear(); invalidate(); }
         if(inPlay || playing || !toast.empty()) invalidate();
+        syncTimer();
     }
     void pointer(UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
@@ -850,8 +881,8 @@ struct Studio::State {
         if(msg==WM_RBUTTONUP) right=false;
         if(msg==WM_MBUTTONUP) probe.middle=false;
         if(inPlay && (id==orbit || held==orbit)) {
-            if(msg!=WM_MOUSEMOVE || fabsf(probe.x-x)>1 || fabsf(probe.y-y)>1)
-                demo.reset();
+            const bool pointerMoved=msg!=WM_MOUSEMOVE || fabsf(probe.x-x)>1 || fabsf(probe.y-y)>1;
+            if(pointerMoved) demo.reset();
             probe.x=std::clamp(x,stage.left,stage.right);
             probe.y=std::clamp(y,stage.top,stage.bottom);
             left=(wp&MK_LBUTTON)!=0;
@@ -874,7 +905,12 @@ struct Studio::State {
             if(prefs->look==Look::Cat && (pressLeft || pressRight || pressMiddle)) {
                 // Consume this edge before the next message can overwrite its position.
                 updatePlay(clockTime());
+                syncTimer();
                 invalidate();
+            } else if(pointerMoved) {
+                const UINT fastMs=renderer->software()?32:16;
+                if(timerInterval>fastMs && SetTimer(hwnd,1,fastMs,nullptr))
+                    timerInterval=fastMs;
             }
             if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) probe.wheel=GET_WHEEL_DELTA_WPARAM(wp);
             // Only the physical left button starts a pet drag. Other controls
@@ -993,6 +1029,7 @@ struct Studio::State {
         }
         if(!target && r.right && r.bottom && !retryPaintAt) retryPaintAt=clockTime()+1.05;
         EndPaint(hwnd,&ps);
+        syncTimer();
     }
     LRESULT hitTest(LPARAM lp) {
         POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
@@ -1040,7 +1077,13 @@ struct Studio::State {
             s->resetImages();s->invalidate();return 0;
         }
         case WM_SIZE:
-            if(wp!=SIZE_MINIMIZED) s->invalidate();
+            if(wp==SIZE_MINIMIZED) {
+                s->syncTimer(false);
+                if(s->onLeave) s->onLeave();
+            } else {
+                s->syncTimer();
+                s->invalidate();
+            }
             return 0;
         case WM_ACTIVATE:
             if(LOWORD(wp)==WA_INACTIVE && s->menu!=LookMenu::Closed)
@@ -1048,12 +1091,40 @@ struct Studio::State {
             break;
         case WM_SHOWWINDOW:
             if(wp) {
-                s->tickAt=clockTime(); SetTimer(hwnd,1,s->renderer->software()?63:16,nullptr);
+                s->tickAt=clockTime();
+                s->syncTimer(true);
             } else {
-                KillTimer(hwnd,1);
+                s->syncTimer(false);
                 s->resetImages();s->target.Reset();
                 s->renderer->releaseStudioTargets();
                 s->showMenu(LookMenu::Closed);
+                if(s->onLeave) s->onLeave();
+            }
+            return 0;
+        case WM_WTSSESSION_CHANGE:
+            switch(wp) {
+            case WTS_SESSION_LOCK:
+            case WTS_REMOTE_DISCONNECT:
+            case WTS_CONSOLE_DISCONNECT:
+                s->locked=true;
+                break;
+            case WTS_SESSION_UNLOCK:
+            case WTS_REMOTE_CONNECT:
+            case WTS_CONSOLE_CONNECT:
+                s->locked=false;
+                s->tickAt=clockTime();
+                break;
+            }
+            s->syncTimer();
+            return 0;
+        case WM_DESTROY:
+            if(s->wtsRegistered) {
+                WTSUnRegisterSessionNotification(hwnd);
+                s->wtsRegistered=false;
+            }
+            if(s->timerInterval!=0) {
+                KillTimer(hwnd,1);
+                s->timerInterval=0;
             }
             return 0;
         case WM_CLOSE: ShowWindow(hwnd,SW_HIDE);return 0;
@@ -1073,7 +1144,9 @@ struct Studio::State {
         case WM_MOUSELEAVE:
             s->hover=none; s->tracking=false;
             if(s->held!=orbit) s->probe.left=s->probe.right=s->probe.middle=false;
-            s->invalidate();return 0;
+            s->invalidate();
+            if(s->onLeave) s->onLeave();
+            return 0;
         case WM_SETCURSOR:
             if(LOWORD(lp)==HTCLIENT) {
                 LPCWSTR cursor=IDC_ARROW;
@@ -1125,6 +1198,7 @@ struct Studio::State {
                 MessageBoxW(nullptr,L"無法開啟動作工作室。",L"Gemini cursor",MB_ICONERROR);
                 return;
             }
+            wtsRegistered=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;
             int corner=2;
             DwmSetWindowAttribute(hwnd,33,&corner,sizeof(corner));
             MARGINS margins{1,1,1,1};
@@ -1139,10 +1213,11 @@ struct Studio::State {
 Studio::Studio():state(std::make_unique<State>()) {}
 Studio::~Studio() { close(); }
 bool Studio::init(HINSTANCE instance,HICON icon,Renderer& renderer,Preferences& prefs,
-                  std::function<void()> changed,std::function<void(Clip)> sound) {
+                  std::function<void()> changed,std::function<void(Clip)> sound,
+                  std::function<void()> onLeave) {
     State& s=*state;
     s.module=instance; s.icon=icon; s.renderer=&renderer; s.prefs=&prefs;
-    s.changed=std::move(changed);s.cue=std::move(sound);
+    s.changed=std::move(changed);s.cue=std::move(sound);s.onLeave=std::move(onLeave);
     return true;
 }
 void Studio::show() { state->reveal(); }

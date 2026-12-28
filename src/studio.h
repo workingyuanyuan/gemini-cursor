@@ -7,7 +7,8 @@ public:
     Studio();
     ~Studio();
     bool init(HINSTANCE instance,HICON icon,Renderer& gpu,Preferences& prefs,
-              std::function<void()> changed,std::function<void(Clip)> sound);
+              std::function<void()> changed,std::function<void(Clip)> sound,
+              std::function<void()> onLeave={});
     void show();
     void update();
     void close();
