@@ -13,10 +13,10 @@ struct Preferences {
 };
 
 struct DesktopServices {
-    // Caller owns pixels until the next draw. Square output, top-down premultiplied BGRA8,
-    // side x side pixels. The model is centered and standing height = height.
+    // Render top-down premultiplied BGRA8 directly into dst (side x side, row pitch = side * 4).
+    // Pixels outside dirty are assumed already zero; dirty is updated to the written sub-rect.
     // Draw may adjust the companion's screen position using the projected joints.
-    std::function<const uint8_t*(Companion&,int side,int height,Region bounds)> draw;
+    std::function<bool(Companion&,int side,int height,Region bounds,uint8_t* dst,RECT& dirty)> draw;
     std::function<void()> showStudio;
     std::function<bool()> inStudio; // true while using the studio
     std::function<void(Clip)> cue;

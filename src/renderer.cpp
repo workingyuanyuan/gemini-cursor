@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -42,9 +43,25 @@ struct Blob {
     }
 };
 
+struct DiskVertex {
+    float pos[3], normal[3];
+    uint8_t rgba[4], joints[4], skin[4], shade[4];
+};
 struct Joint { int parent; XMFLOAT3 bind; char name[32]; };
 struct Sample { XMFLOAT3 delta; XMFLOAT4 rotation; XMFLOAT3 scale; };
-static_assert(sizeof(Sample)==40 && sizeof(Joint)==48);
+static_assert(sizeof(DiskVertex)==40 && sizeof(Sample)==40 && sizeof(Joint)==48);
+
+struct BoneBox {
+    XMFLOAT3 low{std::numeric_limits<float>::max(),std::numeric_limits<float>::max(),std::numeric_limits<float>::max()};
+    XMFLOAT3 high{-std::numeric_limits<float>::max(),-std::numeric_limits<float>::max(),-std::numeric_limits<float>::max()};
+    bool valid=false;
+    void include(const float p[3]) {
+        low.x=std::min(low.x,p[0]); low.y=std::min(low.y,p[1]); low.z=std::min(low.z,p[2]);
+        high.x=std::max(high.x,p[0]); high.y=std::max(high.y,p[1]); high.z=std::max(high.z,p[2]);
+        valid=true;
+    }
+};
+
 struct Track {
     unsigned frames;
     const Sample* data;
@@ -63,10 +80,12 @@ struct Track {
         return output;
     }
 };
+
 struct Frame {
-    XMFLOAT4X4 transforms[jointLimit],camera;
-    XMFLOAT4 size,playback,feature,options;
+    XMFLOAT3X4 transforms[jointLimit];
+    XMFLOAT4 size,playback,feature,options,invDims;
 };
+static_assert(sizeof(Frame)==jointLimit*48+5*16);
 
 void check(HRESULT hr,const char* stage) {
     if(FAILED(hr)) {
@@ -75,6 +94,27 @@ void check(HRESULT hr,const char* stage) {
         throw std::runtime_error(message);
     }
 }
+
+void clearOutside(uint8_t* dst,size_t pitch,RECT prev,RECT curr) {
+    if(prev.left>=prev.right || prev.top>=prev.bottom) return;
+    const bool hasCurr=curr.left<curr.right && curr.top<curr.bottom;
+    for(LONG y=prev.top;y<prev.bottom;++y) {
+        uint8_t* row=dst+size_t(y)*pitch;
+        if(!hasCurr || y<curr.top || y>=curr.bottom) {
+            std::memset(row+size_t(prev.left)*4,0,size_t(prev.right-prev.left)*4);
+        } else {
+            if(prev.left<curr.left) {
+                const LONG x1=std::min(prev.right,curr.left);
+                std::memset(row+size_t(prev.left)*4,0,size_t(x1-prev.left)*4);
+            }
+            if(prev.right>curr.right) {
+                const LONG x0=std::max(prev.left,curr.right);
+                std::memset(row+size_t(x0)*4,0,size_t(prev.right-x0)*4);
+            }
+        }
+    }
+}
+
 struct Target {
     int w=0,h=0,ss=0;
     ComPtr<ID3D11RenderTargetView> albedo, output;
@@ -82,6 +122,7 @@ struct Target {
     ComPtr<ID3D11DepthStencilView> depth;
     ComPtr<ID3D11Texture2D> result,staging;
     std::vector<uint8_t> bytes;
+    RECT dirty{};
     void create(ID3D11Device* d,int width,int height,int samples) {
         auto texture=[&](DXGI_FORMAT format,UINT bind,int scale=1) {
             D3D11_TEXTURE2D_DESC desc{};
@@ -106,7 +147,8 @@ struct Target {
         result=texture(DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_RENDER_TARGET);
         staging=texture(DXGI_FORMAT_B8G8R8A8_UNORM,0);
         check(d->CreateRenderTargetView(result.Get(),nullptr,&output),"Output target");
-        bytes.resize(size_t(width)*height*4);
+        bytes.clear();
+        dirty={};
         w=width; h=height; ss=samples;
     }
 };
@@ -115,16 +157,18 @@ struct Target {
 struct Renderer::Impl {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
-    ComPtr<ID3D11VertexShader> skin,canvas;
-    ComPtr<ID3D11PixelShader> paint,ink;
-    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11VertexShader> skin,skinCat,canvas;
+    ComPtr<ID3D11PixelShader> paint,paintCat,inkHuman,inkCat,inkWhale;
+    ComPtr<ID3D11InputLayout> layout,layoutCat;
     ComPtr<ID3D11Buffer> constants;
-    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11RasterizerState> raster,rasterScissor;
+    ComPtr<ID3D11SamplerState> depthSampler;
     Target targets[3]; // independently sized desktop, workspace, thumbnails
     struct Model {
         ComPtr<ID3D11Buffer> vertices,indices;
         int count=0, numIndices=0;
         Joint bones[jointLimit]{};
+        BoneBox boxes[jointLimit]{};
         Track tracks[clipCount]{};
         std::vector<JointPoint> projected;
     } human,cat;
@@ -152,7 +196,14 @@ struct Renderer::Impl {
         loaded.numIndices=model.read<int>(); loaded.count=model.read<int>();
         if(model.read<int>()!=clipCount || loaded.count>jointLimit || loaded.count<=0)
             throw std::runtime_error("Rig mismatch");
-        createBuffer(vertexCount*40,D3D11_BIND_VERTEX_BUFFER,model.take(size_t(vertexCount)*40),&loaded.vertices);
+        const uint8_t* vbytes=model.take(size_t(vertexCount)*sizeof(DiskVertex));
+        createBuffer(vertexCount*sizeof(DiskVertex),D3D11_BIND_VERTEX_BUFFER,vbytes,&loaded.vertices);
+        for(unsigned i=0;i<vertexCount;++i) {
+            DiskVertex v;
+            std::memcpy(&v,vbytes+size_t(i)*sizeof(DiskVertex),sizeof(DiskVertex));
+            for(int k=0;k<4;++k)
+                if(v.skin[k]>0 && v.joints[k]<loaded.count) loaded.boxes[v.joints[k]].include(v.pos);
+        }
         createBuffer(loaded.numIndices*4,D3D11_BIND_INDEX_BUFFER,model.take(size_t(loaded.numIndices)*4),&loaded.indices);
         for(int i=0;i<loaded.count;i++) {
             loaded.bones[i]=model.read<Joint>();
@@ -179,11 +230,17 @@ struct Renderer::Impl {
         };
         warp=forceSoftware || FAILED(createDevice(D3D_DRIVER_TYPE_HARDWARE));
         if (warp) check(createDevice(D3D_DRIVER_TYPE_WARP),"Direct3D 11");
-        Blob vs(module,ID_VERTEX),ps(module,ID_PIGMENT),quad(module,ID_CANVAS),post(module,ID_FINISH);
+        Blob vs(module,ID_VERTEX),vsCat(module,ID_VERTEX_CAT),quad(module,ID_CANVAS);
+        Blob ps(module,ID_PIGMENT),psCat(module,ID_PIGMENT_CAT);
+        Blob postHuman(module,ID_FINISH_HUMAN),postCat(module,ID_FINISH_CAT),postWhale(module,ID_FINISH_WHALE);
         check(device->CreateVertexShader(vs.ptr,vs.length,nullptr,&skin),"Skin vertex shader");
+        check(device->CreateVertexShader(vsCat.ptr,vsCat.length,nullptr,&skinCat),"Cat vertex shader");
         check(device->CreateVertexShader(quad.ptr,quad.length,nullptr,&canvas),"Canvas vertex shader");
         check(device->CreatePixelShader(ps.ptr,ps.length,nullptr,&paint),"Colour shader");
-        check(device->CreatePixelShader(post.ptr,post.length,nullptr,&ink),"Outline shader");
+        check(device->CreatePixelShader(psCat.ptr,psCat.length,nullptr,&paintCat),"Cat colour shader");
+        check(device->CreatePixelShader(postHuman.ptr,postHuman.length,nullptr,&inkHuman),"Human outline shader");
+        check(device->CreatePixelShader(postCat.ptr,postCat.length,nullptr,&inkCat),"Cat outline shader");
+        check(device->CreatePixelShader(postWhale.ptr,postWhale.length,nullptr,&inkWhale),"Whale outline shader");
         const D3D11_INPUT_ELEMENT_DESC attrs[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
@@ -193,28 +250,50 @@ struct Renderer::Impl {
             {"TEXCOORD",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,36,D3D11_INPUT_PER_VERTEX_DATA,0}
         };
         check(device->CreateInputLayout(attrs,ARRAYSIZE(attrs),vs.ptr,vs.length,&layout),"Skin input");
+        const D3D11_INPUT_ELEMENT_DESC catAttrs[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDWEIGHT",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,32,D3D11_INPUT_PER_VERTEX_DATA,0}
+        };
+        check(device->CreateInputLayout(catAttrs,ARRAYSIZE(catAttrs),vsCat.ptr,vsCat.length,&layoutCat),"Cat skin input");
         D3D11_RASTERIZER_DESC state{};
         state.FillMode=D3D11_FILL_SOLID; state.CullMode=D3D11_CULL_NONE; state.DepthClipEnable=TRUE;
+        state.ScissorEnable=FALSE;
         check(device->CreateRasterizerState(&state,&raster),"Rasterizer");
+        state.ScissorEnable=TRUE;
+        check(device->CreateRasterizerState(&state,&rasterScissor),"Scissor rasterizer");
+        D3D11_SAMPLER_DESC samp{};
+        samp.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+        samp.AddressU=D3D11_TEXTURE_ADDRESS_BORDER;
+        samp.AddressV=D3D11_TEXTURE_ADDRESS_BORDER;
+        samp.AddressW=D3D11_TEXTURE_ADDRESS_BORDER;
+        samp.BorderColor[0]=samp.BorderColor[1]=samp.BorderColor[2]=samp.BorderColor[3]=1.f;
+        samp.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        samp.MaxLOD=D3D11_FLOAT32_MAX;
+        check(device->CreateSamplerState(&samp,&depthSampler),"Depth sampler");
         createBuffer(sizeof(Frame),D3D11_BIND_CONSTANT_BUFFER,nullptr,&constants);
         message.clear();
         ready=true;
     }
 
-    void poseFrame(const Pose& pose, const Shot& shot, Frame& frame) {
-        auto& [vertices,indices,count,numIndices,bones,tracks,projected]=ensureModel();
+    void poseFrame(const Pose& pose, const Shot& shot, int ss, Frame& frame, D3D11_RECT& scissor) {
+        auto& [vertices,indices,count,numIndices,bones,boxes,tracks,projected]=ensureModel();
         const bool kitten=look==Look::Cat;
         XMMATRIX absolute[jointLimit];
         const float pixels=shot.size/820.f;
         const auto camera=XMMatrixTranslation(0,-410.f,0)*XMMatrixRotationY(shot.yaw)*XMMatrixRotationX(shot.pitch);
-        XMStoreFloat4x4(&frame.camera,camera);
-        frame.size={float(shot.width),float(shot.height),shot.size,0};
+        frame.size={float(shot.width),float(shot.height),shot.size,float(ss)};
         frame.playback={float(int(pose.clip)),pose.phase,shot.height*.5f+shot.size*.495f,1.f};
         frame.options={float(shot.sticker),float(shot.effects),shot.width*.5f,float(int(look))};
         const auto& track=tracks[int(pose.clip)];
         // Preserve floor contact as the four figurine proportions change.
         const float headScale=look==Look::Cream?1.205f:look==Look::Paper?1.32f:look==Look::Mist?1.08f:1.f;
         const float bodyScale=820.f/(820.f+(headScale-1.f)*394.f);
+        float minCamX=std::numeric_limits<float>::infinity();
+        float maxCamX=-std::numeric_limits<float>::infinity();
+        float minCamY=std::numeric_limits<float>::infinity();
+        float maxCamY=-std::numeric_limits<float>::infinity();
         for(int i=0;i<count;i++) {
             auto sample=track.eval(count,i,pose.phase);
             if(pose.blend<1)
@@ -250,9 +329,26 @@ struct Renderer::Impl {
             local=XMVectorAdd(local,XMLoadFloat3(&sample.delta));
             auto m=XMMatrixScalingFromVector(XMLoadFloat3(&sample.scale))*turn*XMMatrixTranslationFromVector(local);
             absolute[i]=parent<0?m:m*absolute[parent];
-            XMStoreFloat4x4(&frame.transforms[i],XMMatrixTranslationFromVector(XMVectorNegate(bind))*absolute[i]);
+            const auto absCam=absolute[i]*camera;
+            const auto skinCam=XMMatrixTranslationFromVector(XMVectorNegate(bind))*absCam;
+            // XMStoreFloat3x4 transposes the first 3 columns of skinCam into 3 float4 rows.
+            XMStoreFloat3x4(&frame.transforms[i],skinCam);
+            if(boxes[i].valid) {
+                const auto& t=frame.transforms[i].m;
+                const auto& lo=boxes[i].low;
+                const auto& hi=boxes[i].high;
+                auto projectAxis=[&](int row,float& outMin,float& outMax) {
+                    const float x0=t[row][0]*lo.x, x1=t[row][0]*hi.x;
+                    const float y0=t[row][1]*lo.y, y1=t[row][1]*hi.y;
+                    const float z0=t[row][2]*lo.z, z1=t[row][2]*hi.z;
+                    outMin=std::min(outMin,std::min(x0,x1)+std::min(y0,y1)+std::min(z0,z1)+t[row][3]);
+                    outMax=std::max(outMax,std::max(x0,x1)+std::max(y0,y1)+std::max(z0,z1)+t[row][3]);
+                };
+                projectAxis(0,minCamX,maxCamX);
+                projectAxis(1,minCamY,maxCamY);
+            }
             XMFLOAT3 q;
-            XMStoreFloat3(&q,XMVector3TransformCoord(XMVectorZero(),absolute[i]*camera));
+            XMStoreFloat3(&q,XMVector3TransformCoord(XMVectorZero(),absCam));
             point.x=shot.width*.5f+q.x*pixels;
             point.y=shot.height*.5f-q.y*pixels;
             point.z=q.z;
@@ -260,7 +356,7 @@ struct Renderer::Impl {
                 // Use a point inside the skull. A single eye shifts sideways in
                 // profile and retracts during a blink, carrying its effects away.
                 XMFLOAT3 face;
-                XMStoreFloat3(&face,XMVector3TransformCoord(XMVectorSet(0,kitten?130.f:90.f,36,1),absolute[i]*camera));
+                XMStoreFloat3(&face,XMVector3TransformCoord(XMVectorSet(0,kitten?130.f:90.f,36,1),absCam));
                 frame.feature.x=shot.width*.5f+face.x*pixels;
                 frame.feature.y=shot.height*.5f-face.y*pixels;
             } else if(kitten && (point.name=="Pad.R" || point.name=="Pad.L")) {
@@ -275,15 +371,80 @@ struct Renderer::Impl {
             if(point.name=="Hips")
                 frame.playback.w=std::clamp(1.f-(q.y+105.f)/175.f,.15f,1.f);
         }
+
+        // Compute conservative Pass 2 scissor bounds from skinned bone AABBs,
+        // outline/keyline radius, ground shadow ellipse, and active clip VFX.
+        int maxTexelRadius=0;
+        if(kitten) {
+            maxTexelRadius=std::max(1,int(std::lround((.024f*shot.size+.18f)*ss)));
+        } else if(look==Look::Paper) {
+            const int width=std::clamp(int(std::lround((.0045f*shot.size+.225f)*ss)),1,12);
+            const int w2=std::clamp(int(std::lround((.011f*shot.size+.40f)*ss)),1,28);
+            maxTexelRadius=std::max(width,w2);
+        } else {
+            const float scale=look==Look::Mist?.00145f:look==Look::Cream?.0008f:.0020f;
+            const int width=std::clamp(int(std::lround((scale*shot.size+.225f)*ss)),1,12);
+            const int grow=shot.sticker?std::clamp(int(std::lround((.0033f*shot.size+.54f)*ss)),1,12):0;
+            maxTexelRadius=std::max(width,grow);
+        }
+        const float pad=std::ceil(float(maxTexelRadius)/float(ss))+3.f;
+        float minX=std::numeric_limits<float>::infinity();
+        float minY=std::numeric_limits<float>::infinity();
+        float maxX=-std::numeric_limits<float>::infinity();
+        float maxY=-std::numeric_limits<float>::infinity();
+        auto includeBox=[&](float x0,float y0,float x1,float y1) {
+            minX=std::min(minX,x0); minY=std::min(minY,y0);
+            maxX=std::max(maxX,x1); maxY=std::max(maxY,y1);
+        };
+        if(minCamX<=maxCamX && minCamY<=maxCamY) {
+            includeBox(shot.width*.5f+minCamX*pixels-pad,shot.height*.5f-maxCamY*pixels-pad,
+                       shot.width*.5f+maxCamX*pixels+pad,shot.height*.5f-minCamY*pixels+pad);
+        }
+        // Ground shadow ellipse: 0.21*exp(-R^2) < 0.23/255 outside [±0.39*size, ±0.07*size].
+        includeBox(frame.options.z-.39f*shot.size-3.f,frame.playback.z-.07f*shot.size-3.f,
+                   frame.options.z+.39f*shot.size+3.f,frame.playback.z+.07f*shot.size+3.f);
+        if(shot.effects) {
+            const int id=int(pose.clip);
+            if(kitten) {
+                if(id>=7 && id<=9) {
+                    const float r=240.f*pixels+3.f;
+                    includeBox(frame.feature.z-r,frame.feature.w-r,frame.feature.z+r,frame.feature.w+r);
+                }
+            } else {
+                if(id==7 || id==8 || id==9 || id==10 || id==13) {
+                    includeBox(frame.feature.z-125.f*pixels-3.f,frame.feature.w-130.f*pixels-3.f,
+                               frame.feature.z+125.f*pixels+3.f,frame.feature.w+75.f*pixels+3.f);
+                    if(id==9 || id==13) {
+                        includeBox(frame.feature.x-275.f*pixels-3.f,frame.feature.y-125.f*pixels-3.f,
+                                   frame.feature.x-185.f*pixels+3.f,frame.feature.y+5.f*pixels+3.f);
+                    }
+                }
+                if(id==4 || id==5) {
+                    includeBox(frame.feature.x+155.f*pixels-3.f,frame.feature.y-270.f*pixels-3.f,
+                               frame.feature.x+300.f*pixels+3.f,frame.feature.y-40.f*pixels+3.f);
+                }
+                if(id==11 || id==14 || id==15) {
+                    const float rx=(id==14?315.f:215.f)*pixels+3.f;
+                    const float ryTop=(id==14?205.f:285.f)*pixels+3.f;
+                    const float ryBot=(id==14?205.f:-100.f)*pixels+3.f;
+                    includeBox(frame.feature.x-rx,frame.feature.y-ryTop,
+                               frame.feature.x+rx,frame.feature.y+ryBot);
+                }
+            }
+        }
+        scissor.left=std::clamp<LONG>(LONG(std::floor(minX)),0,shot.width);
+        scissor.top=std::clamp<LONG>(LONG(std::floor(minY)),0,shot.height);
+        scissor.right=std::clamp<LONG>(LONG(std::ceil(maxX)),scissor.left,shot.width);
+        scissor.bottom=std::clamp<LONG>(LONG(std::ceil(maxY)),scissor.top,shot.height);
     }
 
-    Target& prepareTarget(const Shot& shot) {
+    Target& prepareTarget(const Shot& shot,int& ss) {
         if(!ready) throw std::runtime_error("Device unavailable");
         if(shot.width<=0 || shot.height<=0 || shot.width>4096 || shot.height>4096)
             throw std::runtime_error("Invalid render size");
         auto& target=targets[shot.sticker?0:(shot.width>300?1:2)];
-        const int ss=warp?(shot.width<=304?2:1):
-                     (shot.width<=300?4:(shot.width<=960?3:2));
+        ss=warp?(shot.width<=304?2:1):
+                (shot.width<=300?4:(shot.width<=960?3:2));
         if(target.w!=shot.width || target.h!=shot.height || target.ss!=ss) {
             if(whale) whale->releaseTargets();
             target=Target{};
@@ -292,10 +453,11 @@ struct Renderer::Impl {
         return target;
     }
 
-    void renderToResult(const Pose& pose,const Shot& shot,Target& target) {
-        const int ss=target.ss;
+    // Draw into target.result. Pixels outside the returned region are transparent.
+    D3D11_RECT renderToResult(const Pose& pose,const Shot& shot,Target& target,int ss) {
         Frame frame{};
         Shot view=shot;
+        D3D11_RECT scissor{0,0,target.w,target.h};
         // The kitten is as deep as it is wide. At high pitch the toes
         // project below the floor, so pull back smoothly as the camera tips.
         if(look==Look::Cat)
@@ -303,13 +465,14 @@ struct Renderer::Impl {
         if(look==Look::Whale) {
             if(!whale) whale=std::make_unique<Whale>(resources,device.Get());
             whale->draw(target.albedo.Get(),pose,shot,ss);
-            frame.size={float(shot.width),float(shot.height),shot.size,0};
+            frame.size={float(shot.width),float(shot.height),shot.size,float(ss)};
             frame.playback={float(int(pose.clip)),pose.phase,shot.height*.5f+shot.size*.495f,1.f};
             frame.options={float(shot.sticker),float(shot.effects),shot.width*.5f,float(int(look))};
         } else {
-            poseFrame(pose,view,frame);
+            poseFrame(pose,view,ss,frame,scissor);
         }
         frame.size.w=float(ss);
+        frame.invDims={1.f/float(target.w*ss),1.f/float(target.h*ss),0.f,0.f};
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
         ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
         ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
@@ -317,51 +480,105 @@ struct Renderer::Impl {
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         D3D11_VIEWPORT vp{0,0,float(target.w*ss),float(target.h*ss),0,1};
         ctx->RSSetViewports(1,&vp);
+        const float clear[4]={};
         if(look!=Look::Whale) {
-            const float clear[4]={};
             ctx->ClearRenderTargetView(target.albedo.Get(),clear);
             ctx->ClearDepthStencilView(target.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
             ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
             auto& model=ensureModel();
             const UINT stride=40,offset=0;
-            ctx->IASetInputLayout(layout.Get());
+            ctx->IASetInputLayout(look==Look::Cat?layoutCat.Get():layout.Get());
             ctx->IASetVertexBuffers(0,1,model.vertices.GetAddressOf(),&stride,&offset);
             ctx->IASetIndexBuffer(model.indices.Get(),DXGI_FORMAT_R32_UINT,0);
-            ctx->VSSetShader(skin.Get(),nullptr,0);
-            ctx->PSSetShader(paint.Get(),nullptr,0);
+            ctx->VSSetShader(look==Look::Cat?skinCat.Get():skin.Get(),nullptr,0);
+            ctx->PSSetShader(look==Look::Cat?paintCat.Get():paint.Get(),nullptr,0);
             ctx->DrawIndexed(model.numIndices,0,0);
         }
 
-        ctx->IASetInputLayout(nullptr);
-        ctx->OMSetRenderTargets(1,target.output.GetAddressOf(),nullptr);
-        vp.Width=float(target.w); vp.Height=float(target.h);
-        ctx->RSSetViewports(1,&vp);
-        ctx->VSSetShader(canvas.Get(),nullptr,0);
-        ctx->PSSetShader(ink.Get(),nullptr,0);
-        ID3D11ShaderResourceView* tex[]={target.pigment.Get(),target.depthRead.Get()};
-        ctx->PSSetShaderResources(0,2,tex);
-        ctx->Draw(3,0);
-        ID3D11ShaderResourceView* none[2]={};
-        ctx->PSSetShaderResources(0,2,none);
-        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->ClearRenderTargetView(target.output.Get(),clear);
+        const bool hasWork=scissor.left<scissor.right && scissor.top<scissor.bottom;
+        if(hasWork) {
+            ctx->IASetInputLayout(nullptr);
+            ctx->OMSetRenderTargets(1,target.output.GetAddressOf(),nullptr);
+            vp.Width=float(target.w); vp.Height=float(target.h);
+            ctx->RSSetViewports(1,&vp);
+            if(look!=Look::Whale) {
+                ctx->RSSetState(rasterScissor.Get());
+                ctx->RSSetScissorRects(1,&scissor);
+            } else {
+                ctx->RSSetState(raster.Get());
+            }
+            ctx->VSSetShader(canvas.Get(),nullptr,0);
+            ctx->PSSetShader(look==Look::Cat?inkCat.Get():look==Look::Whale?inkWhale.Get():inkHuman.Get(),nullptr,0);
+            ctx->PSSetSamplers(0,1,depthSampler.GetAddressOf());
+            ID3D11ShaderResourceView* tex[]={target.pigment.Get(),target.depthRead.Get()};
+            ctx->PSSetShaderResources(0,2,tex);
+            ctx->Draw(3,0);
+            ID3D11ShaderResourceView* none[2]={};
+            ctx->PSSetShaderResources(0,2,none);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        } else {
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        }
+        return scissor;
+    }
+
+    // Copy the drawn region of the result into dst and clear what the previous frame left around it.
+    void readInto(Target& target,const D3D11_RECT& region,const Shot& shot,
+                  uint8_t* dstPixels,size_t dstPitch,RECT* dirty) {
+        const bool hasWork=region.left<region.right && region.top<region.bottom;
+        if(hasWork) {
+            D3D11_BOX box{UINT(region.left),UINT(region.top),0,UINT(region.right),UINT(region.bottom),1};
+            ctx->CopySubresourceRegion(target.staging.Get(),0,UINT(region.left),UINT(region.top),0,
+                                       target.result.Get(),0,&box);
+        }
+        RECT prev=dirty?*dirty:RECT{0,0,shot.width,shot.height};
+        prev.left=std::clamp<LONG>(prev.left,0,shot.width);
+        prev.top=std::clamp<LONG>(prev.top,0,shot.height);
+        prev.right=std::clamp<LONG>(prev.right,prev.left,shot.width);
+        prev.bottom=std::clamp<LONG>(prev.bottom,prev.top,shot.height);
+        const RECT curr=hasWork?RECT{region.left,region.top,region.right,region.bottom}:RECT{};
+        clearOutside(dstPixels,dstPitch,prev,curr);
+
+        if(hasWork) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read skin surface");
+            const size_t xOff=size_t(curr.left)*4;
+            const size_t span=size_t(curr.right-curr.left)*4;
+            const auto* srcBase=static_cast<const uint8_t*>(mapped.pData);
+            for(LONG y=curr.top;y<curr.bottom;++y)
+                std::memcpy(dstPixels+size_t(y)*dstPitch+xOff,srcBase+size_t(y)*mapped.RowPitch+xOff,span);
+            ctx->Unmap(target.staging.Get(),0);
+        }
+        if(dirty) *dirty=curr;
     }
 
     const uint8_t* render(const Pose& pose,const Shot& shot) {
-        auto& target=prepareTarget(shot);
-        renderToResult(pose,shot,target);
-        ctx->CopyResource(target.staging.Get(),target.result.Get());
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read skin surface");
-        const size_t pitch=size_t(shot.width)*4;
-        for(int i=0;i<shot.height;i++)
-            std::memcpy(&target.bytes[i*pitch],static_cast<const uint8_t*>(mapped.pData)+i*mapped.RowPitch,pitch);
-        ctx->Unmap(target.staging.Get(),0);
+        int ss=1;
+        auto& target=prepareTarget(shot,ss);
+        const size_t total=size_t(shot.width)*shot.height*4;
+        if(target.bytes.size()!=total) {
+            target.bytes.assign(total,0);
+            target.dirty={};
+        }
+        const auto region=renderToResult(pose,shot,target,ss);
+        readInto(target,region,shot,target.bytes.data(),size_t(shot.width)*4,&target.dirty);
         return target.bytes.data();
+    }
+
+    void renderInto(const Pose& pose,const Shot& shot,uint8_t* dstPixels,size_t dstPitch,RECT* dirty) {
+        if(!dstPixels || dstPitch<size_t(shot.width)*4)
+            throw std::runtime_error("Invalid output buffer");
+        int ss=1;
+        auto& target=prepareTarget(shot,ss);
+        const auto region=renderToResult(pose,shot,target,ss);
+        readInto(target,region,shot,dstPixels,dstPitch,dirty);
     }
 
     bool exportSheet(const wchar_t* path,const Pose* poses,int count,int columns,const Shot& shot) {
         if(!path || !poses || count<1 || columns<1) return false;
-        auto& target=prepareTarget(shot);
+        int ss=1;
+        auto& target=prepareTarget(shot,ss);
         columns=std::min(columns,count);
         const int rows=(count+columns-1)/columns;
         const int outW=columns*shot.width, outH=rows*shot.height;
@@ -371,7 +588,7 @@ struct Renderer::Impl {
             ~UnmapGuard() { if(res) ctx->Unmap(res,0); }
         };
         if(count==1) {
-            renderToResult(poses[0],shot,target);
+            renderToResult(poses[0],shot,target,ss);
             ctx->CopyResource(target.staging.Get(),target.result.Get());
             D3D11_MAPPED_SUBRESOURCE mapped{};
             check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read export surface");
@@ -387,7 +604,7 @@ struct Renderer::Impl {
             ComPtr<ID3D11Texture2D> atlas;
             check(device->CreateTexture2D(&desc,nullptr,&atlas),"Create export atlas");
             for(int i=0;i<count;++i) {
-                renderToResult(poses[i],shot,target);
+                renderToResult(poses[i],shot,target,ss);
                 ctx->CopySubresourceRegion(atlas.Get(),0,
                     static_cast<UINT>((i%columns)*shot.width),
                     static_cast<UINT>((i/columns)*shot.height),0,target.result.Get(),0,nullptr);
@@ -420,7 +637,7 @@ struct Renderer::Impl {
             for(int c=0;c<columns;++c) {
                 const int i=r*columns+c;
                 if(i>=count) break;
-                renderToResult(poses[i],shot,target);
+                renderToResult(poses[i],shot,target,ss);
                 ctx->CopyResource(target.staging.Get(),target.result.Get());
                 D3D11_MAPPED_SUBRESOURCE mapped{};
                 check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read export tile");
@@ -468,6 +685,18 @@ const uint8_t* Renderer::draw(const Pose& pose,const Shot& view) {
 bool Renderer::exportSheet(const wchar_t* path,const Pose* poses,int count,int columns,const Shot& view) {
     if(!self->ready && (!module || GetTickCount64()<retryAfter || !init(module,useSoftware))) return false;
     try { return self->exportSheet(path,poses,count,columns,view); }
+    catch(const std::exception& e) {
+        self->message.assign(e.what(),e.what()+std::strlen(e.what()));
+        if(self->device && FAILED(self->device->GetDeviceRemovedReason())) {
+            self->ready=false;
+            retryAfter=GetTickCount64()+500;
+        }
+        return false;
+    }
+}
+bool Renderer::drawInto(const Pose& pose,const Shot& view,uint8_t* dstPixels,size_t dstPitch,RECT* dirty) {
+    if(!self->ready && (!module || GetTickCount64()<retryAfter || !init(module,useSoftware))) return false;
+    try { self->renderInto(pose,view,dstPixels,dstPitch,dirty); return true; }
     catch(const std::exception& e) {
         self->message.assign(e.what(),e.what()+std::strlen(e.what()));
         if(self->device && FAILED(self->device->GetDeviceRemovedReason())) {
