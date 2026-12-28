@@ -285,6 +285,7 @@ struct Renderer::Impl {
         const int ss=warp?(shot.width<=304?2:1):
                      (shot.width<=300?4:(shot.width<=960?3:2));
         if(target.w!=shot.width || target.h!=shot.height || target.ss!=ss) {
+            if(whale) whale->releaseTargets();
             target=Target{};
             target.create(device.Get(),shot.width,shot.height,ss);
         }
@@ -485,6 +486,7 @@ bool Renderer::software() const { return self->warp; }
 
 void Renderer::setLook(Look style) { self->look=style; }
 void Renderer::releaseStudioTargets() {
+    if(self->whale) self->whale->releaseTargets();
     self->targets[1]=Target{};
     self->targets[2]=Target{};
 }

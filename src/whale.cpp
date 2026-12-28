@@ -1,10 +1,12 @@
 #include "whale.h"
 #include "resource.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include <stdexcept>
+#include <vector>
 #include <wincodec.h>
 
 #pragma comment(lib,"d2d1.lib")
@@ -47,6 +49,22 @@ float ease(float t,float from,float to) {
 }
 float pulse(float t,float a,float b,float c,float d) {
     return ease(t,a,b)*(1-ease(t,c,d));
+}
+
+ComPtr<ID2D1PathGeometry> buildPath(ID2D1Factory* factory,Path segments,bool closed) {
+    ComPtr<ID2D1PathGeometry> shape;
+    ComPtr<ID2D1GeometrySink> lines;
+    check(factory->CreatePathGeometry(&shape),"Whale path");
+    check(shape->Open(&lines),"Whale path sink");
+    const auto start=segments.begin();
+    lines->BeginFigure(start->end,closed?D2D1_FIGURE_BEGIN_FILLED:D2D1_FIGURE_BEGIN_HOLLOW);
+    for(auto s=start+1;s!=segments.end();++s) {
+        if(s->cubic) lines->AddBezier({s->a,s->b,s->end});
+        else lines->AddLine(s->end);
+    }
+    lines->EndFigure(closed?D2D1_FIGURE_END_CLOSED:D2D1_FIGURE_END_OPEN);
+    check(lines->Close(),"Whale contour");
+    return shape;
 }
 
 // Screen-space arm joints relative to the shoulder, positive x points outwards.
@@ -222,447 +240,682 @@ Action motion(const Pose& pose) {
     return b;
 }
 
-struct Painter {
-    ID2D1DeviceContext* dc;
-    ID2D1Factory* factory;
-    ID2D1SolidColorBrush* paint;
-    ID2D1BitmapBrush* art;
-    ID2D1StrokeStyle* round;
-    ID2D1BitmapBrush* repose;
-    ID2D1Bitmap* turn;
-    ID2D1LinearGradientBrush* locks;
+struct TargetSlot {
+    ComPtr<ID3D11RenderTargetView> view;
+    ComPtr<ID2D1Bitmap1> bitmap;
+};
 
-    ID2D1Brush* color(unsigned rgb,float opacity=1) {
-        paint->SetColor(D::ColorF(rgb,opacity));
-        return paint;
-    }
-    void transform(const Matrix& m) { dc->SetTransform(m); }
-    void path(Path segments,ID2D1Brush* fill,float weight=0,unsigned outline=ink) {
-        ComPtr<ID2D1PathGeometry> shape;
-        ComPtr<ID2D1GeometrySink> lines;
-        check(factory->CreatePathGeometry(&shape),"Whale path");
-        check(shape->Open(&lines),"Whale path sink");
-        const auto start=segments.begin();
-        lines->BeginFigure(start->end,fill?D2D1_FIGURE_BEGIN_FILLED:D2D1_FIGURE_BEGIN_HOLLOW);
-        for(auto s=start+1;s!=segments.end();++s) {
-            if(s->cubic) lines->AddBezier({s->a,s->b,s->end});
-            else lines->AddLine(s->end);
-        }
-        lines->EndFigure(fill?D2D1_FIGURE_END_CLOSED:D2D1_FIGURE_END_OPEN);
-        check(lines->Close(),"Whale contour");
-        if(fill) dc->FillGeometry(shape.Get(),fill);
-        if(weight) dc->DrawGeometry(shape.Get(),color(outline),weight,round);
-    }
-    void line(Path p,float width,unsigned rgb=ink) { path(p,nullptr,width,rgb); }
-    void dot(float x,float y,float rx,float ry,unsigned rgb,float opacity=1) {
-        dc->FillEllipse({{x,y},rx,ry},color(rgb,opacity));
-    }
-    void layer(Path p) { path(p,art); }
-    // Complete the shapes covered by the face, sleeves and skirt in the
-    // painting. The inner and outer locks pivot independently at the crown.
-    void hair(const Matrix& body,float sway,float flick) {
-        transform(rotate(flick,810,1085)*body);
-        path({{649,1006},{838,1125,989,987,1008,922},
+struct DynamicArmSlot {
+    Point elbow{}, hand{};
+    bool hasSleeve=false;
+    ComPtr<ID2D1PathGeometry> sleeve, highlight;
+    float tip=-1.f;
+    ComPtr<ID2D1PathGeometry> mitten;
+};
+
+enum BrushId {
+    BInk, BSkin, BLip, BClear, BWhite,
+    BTailOuter, BTailInner, BBackHair, BCurlHi, BFrameLine,
+    BTopBase, BSkirtBase, BSock, BSleeve, BSleeveHi, BCuff, BMittenOut, BCrease,
+    BFinLight, BFinDark, BHeadband,
+    BDizzy, BHappy, BClosedLid, BClosedCrease,
+    BMouthMid, BMouthLo, BMouthOuter, BMouthInner,
+    BBub0, BBub1, BBub2, BGlintFill, BGlintOut, BSitTail, BAccentBlue,
+    BrushCount
+};
+
+} // namespace
+
+struct Whale::Cache {
+    using Geom=ComPtr<ID2D1PathGeometry>;
+
+    // Pre-built static geometries (0 per-frame CreatePathGeometry on static parts).
+    Geom tailOuter, tailInner, backHair;
+    Geom leftCurl, leftHoleFill, leftHoleLine, leftCurlHi;
+    Geom rightCurl, rightCurlHi, rightCurlLine;
+    Geom frameCurl, frameCurlHi, frameCurlLine;
+    Geom neck, topBase, topLayer, skirtBase, skirtLayer;
+    Geom rightSock, rightShoe, leftSock, leftShoe;
+    Geom defaultSleeve, defaultSleeveHi, cuff, restMitten, crease1, crease2;
+    Geom finLight, finDark, headband, headbandLine, faceLayer, chinLine, cowlickLayer;
+    Geom rightWhite, rightIris, leftWhite, leftIris;
+    Geom rightLid, leftLid, dizzySpiral, happyArc, happyLash, closedLid, closedCrease;
+    Geom mouthOuter, mouthInner;
+    Geom glintStar, waitQ, sleepZ;
+    Geom sitTailBase, sitTailLayer, sitBodyLayer;
+    Geom sleepTailLayer, sleepBodyLayer;
+    Geom dozeTailLayer, dozeBodyLayer;
+
+    // Immutable solid color brushes (eliminates per-draw SetColor mutations).
+    std::array<ComPtr<ID2D1SolidColorBrush>,BrushCount> brushes{};
+
+    // Last-used dynamic arm geometry per side (eliminates churn on Wait / plateaus / paused Studio).
+    std::array<DynamicArmSlot,2> dynArm{};
+
+    // Cached D2D1 surface wrappers for up to 3 persistent D3D11 targets (desktop, studio, thumb).
+    std::array<TargetSlot,3> targets{};
+    size_t nextSlot=0;
+
+    Cache(ID2D1Factory* factory,ID2D1DeviceContext* dc) {
+        auto solid=[&](BrushId id,unsigned rgb,float opacity=1.f) {
+            check(dc->CreateSolidColorBrush(D::ColorF(rgb,opacity),&brushes[id]),"Whale brush");
+        };
+        solid(BInk,ink);
+        solid(BSkin,skin);
+        solid(BLip,lip);
+        solid(BClear,0,0.f);
+        solid(BWhite,0xffffff);
+        solid(BTailOuter,0x393e78);
+        solid(BTailInner,0x323872);
+        solid(BBackHair,0x2f4892);
+        solid(BCurlHi,0x69bdf0);
+        solid(BFrameLine,0x1a2c63);
+        solid(BTopBase,0x353773);
+        solid(BSkirtBase,0x383e78);
+        solid(BSock,0xfaf5fc);
+        solid(BSleeve,0x393b76);
+        solid(BSleeveHi,0x434582);
+        solid(BCuff,0xfff9ff);
+        solid(BMittenOut,0x271629);
+        solid(BCrease,0xb36e65);
+        solid(BFinLight,0xc9cbf1);
+        solid(BFinDark,0x3c427e);
+        solid(BHeadband,0xfaf5fb);
+        solid(BDizzy,0x3e2940);
+        solid(BHappy,0x25152b);
+        solid(BClosedLid,0x231629);
+        solid(BClosedCrease,0xf59c8f);
+        solid(BMouthMid,0xed7477);
+        solid(BMouthLo,0xffb2a2);
+        solid(BMouthOuter,0xbe515c);
+        solid(BMouthInner,0xff9e95);
+        solid(BBub0,0x315fb4);
+        solid(BBub1,0x8adaff);
+        solid(BBub2,0xbceaff);
+        solid(BGlintFill,0xffdb73);
+        solid(BGlintOut,0xb06432);
+        solid(BSitTail,0x383e79);
+        solid(BAccentBlue,0x4767bf);
+
+        auto closed=[&](Path segs) { return buildPath(factory,segs,true); };
+        auto open=[&](Path segs) { return buildPath(factory,segs,false); };
+
+        // Hair
+        tailOuter=closed({{649,1006},{838,1125,989,987,1008,922},
               {1016,872,907,876,980,744},{985,734,990,738,997,743},
               {1042,780,1052,796,1060,827},{1081,795,1129,794,1162,774},
               {1186,757,1188,858,1122,899},{1087,923,1065,905,1053,935},
-              {1010,1132,861,1195,690,1121}},color(0x393e78),8);
-        path({{975,985},{1029,917,1008,900,987,877},{1050,922},
+              {1010,1132,861,1195,690,1121}});
+        tailInner=closed({{975,985},{1029,917,1008,900,987,877},{1050,922},
               {1064,917,1089,913,1115,897},{1062,917,1052,889,1039,940},
-              {1002,1077,885,1177,752,1135},{870,1145,983,1056,1002,983}},
-             color(0x323872));
-
-        transform(rotate(sway,592,557)*body);
-        path({{297,422},{251,588,281,679,222,736},
+              {1002,1077,885,1177,752,1135},{870,1145,983,1056,1002,983}});
+        backHair=closed({{297,422},{251,588,281,679,222,736},
               {146,794,148,909,221,908},{200,943,217,1048,321,1038},
               {484,1011,671,1064,802,1038},{914,1058,963,972,922,906},
-              {863,828,979,830,947,738},{936,702,875,647,884,473}},
-             color(0x2f4892),8);
-        // The gap inside the left curl stays open to the background.
-        path({{338,477},{281,548,281,665,230,720},{192,755,124,789,150,861},
+              {863,828,979,830,947,738},{936,702,875,647,884,473}});
+        leftCurl=closed({{338,477},{281,548,281,665,230,720},{192,755,124,789,150,861},
               {159,885,182,901,207,903},{134,924,148,1022,205,1034},
               {195,1009,202,980,211,963},{200,1023,242,1041,275,1050},
               {273,1064,257,1070,237,1071},{254,1094,296,1087,325,1057},
               {318,1047,331,1027,354,1013},{264,1039,268,936,380,883},
-              {455,848,502,626,468,505}},
-             locks,7);
-        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-        path({{223,779},{195,800,150,853,218,885},{205,861,210,816,223,779}},color(0,0));
-        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-        line({{223,779},{195,800,150,853,218,885},{205,861,210,816,223,779}},6);
-        path({{257,860},{244,893,214,887,187,927},{151,969,165,1014,199,1029},
+              {455,848,502,626,468,505}});
+        leftHoleFill=closed({{223,779},{195,800,150,853,218,885},{205,861,210,816,223,779}});
+        leftHoleLine=open({{223,779},{195,800,150,853,218,885},{205,861,210,816,223,779}});
+        leftCurlHi=closed({{257,860},{244,893,214,887,187,927},{151,969,165,1014,199,1029},
               {186,997,204,960,216,948},{196,993,225,1040,279,1046},
               {280,1061,265,1073,246,1074},{275,1093,321,1066,321,1047},
               {321,1035,328,1028,337,1022},{263,1026,278,936,303,904},
-              {264,932,263,954,244,960},{249,930,241,918,257,860}},color(0x69bdf0));
-        path({{852,465},{893,630,897,653,935,714},
+              {264,932,263,954,244,960},{249,930,241,918,257,860}});
+        rightCurl=closed({{852,465},{893,630,897,653,935,714},
               {986,797,890,808,907,875},{919,902,1001,950,940,996},
               {921,1013,904,1016,893,1011},{857,1060,806,1061,783,1041},
-              {867,995,831,920,773,889},{725,851,673,677,702,513}},locks,7);
-        path({{868,882},{923,910,960,986,874,1039},
+              {867,995,831,920,773,889},{725,851,673,677,702,513}});
+        rightCurlHi=closed({{868,882},{923,910,960,986,874,1039},
               {859,1049,819,1052,805,1042},{850,1011,838,999,841,980},
-              {870,986,902,949,868,882}},color(0x69bdf0));
-        line({{877,1041},{923,1007,944,946,901,898}},5);
-        // Face-framing curls in the original two blues.
-        for(float side:{-1.f,1.f}) {
-            transform(Matrix::Scale(side,1)*move(590,0)*rotate(sway*.54f,594,582)*body);
-            path({{229,599},{294,637,294,768,248,799},
-                  {261,832,279,838,296,833},{283,860,268,864,248,867},
-                  {253,872,256,875,261,875},{202,887,153,799,187,724},
-                  {207,680,198,662,201,606}},locks,7);
-            path({{251,734},{256,812,246,825,291,838},
-                  {278,854,253,870,225,860},{236,867,240,869,248,873},
-                  {223,878,194,848,188,830},{193,777,232,791,251,734}},
-                 color(0x69bdf0));
-            line({{249,866},{228,865,218,849,215,836}},5,0x1a2c63);
-        }
-    }
-    void dress(const Matrix& body,float flare) {
-        transform(body);
-        path({{533,716},{642,716},{640,797},{594,823},{537,796}},color(skin),6);
-        path({{481,805},{469,762,493,741,535,763},{595,794},
-              {652,762,720,740,701,810},{676,891},{509,891}},color(0x353773),6);
-        layer({{494,774},{540,775},{596,791},{650,773},{694,773},{710,817},
+              {870,986,902,949,868,882}});
+        rightCurlLine=open({{877,1041},{923,1007,944,946,901,898}});
+        frameCurl=closed({{229,599},{294,637,294,768,248,799},
+              {261,832,279,838,296,833},{283,860,268,864,248,867},
+              {253,872,256,875,261,875},{202,887,153,799,187,724},
+              {207,680,198,662,201,606}});
+        frameCurlHi=closed({{251,734},{256,812,246,825,291,838},
+              {278,854,253,870,225,860},{236,867,240,869,248,873},
+              {223,878,194,848,188,830},{193,777,232,791,251,734}});
+        frameCurlLine=open({{249,866},{228,865,218,849,215,836}});
+
+        // Dress
+        neck=closed({{533,716},{642,716},{640,797},{594,823},{537,796}});
+        topBase=closed({{481,805},{469,762,493,741,535,763},{595,794},
+              {652,762,720,740,701,810},{676,891},{509,891}});
+        topLayer=closed({{494,774},{540,775},{596,791},{650,773},{694,773},{710,817},
                {697,857},{672,864},{660,915},{522,915},{510,868},{486,848},{475,817}});
-        transform(rotate(flare,593,905)*body);
-        path({{527,889},{459,923,391,956,344,1022},{815,1024},
-              {801,990,737,945,654,889}},color(0x383e78),7);
-        layer({{522,890},{658,890},{663,908},{679,916},{699,945},
+        skirtBase=closed({{527,889},{459,923,391,956,344,1022},{815,1024},
+              {801,990,737,945,654,889}});
+        skirtLayer=closed({{522,890},{658,890},{663,908},{679,916},{699,945},
                {725,961},{757,956},{815,1003},{851,1035},
                {860,1070,824,1089,806,1097},{796,1114,755,1116,747,1118},
                {737,1139,681,1151,644,1148},{613,1166,565,1162,534,1150},
                {472,1152,446,1140,432,1127},{395,1125,368,1102,365,1093},
                {326,1082,307,1054,322,1031},{361,983,412,962,441,952},
                {459,960},{482,942},{505,914}});
-    }
-    void leg(const Matrix& feet,bool right,float stride,float lift) {
-        const float x=right?685.f:495.f;
-        transform(rotate(stride,x,1095)*move(0,-lift)*feet);
-        // Extend each sock past the hem as the skirt rocks.
-        if(right) {
-            path({{605,997},{708,1002},{729,1185},{664,1195}},color(0xfaf5fc),6);
-            layer({{658,1168},{730,1168},{768,1203},{770,1250},{630,1250}});
-        } else {
-            path({{473,1002},{575,997},{517,1195},{449,1185}},color(0xfaf5fc),6);
-            layer({{449,1168},{523,1168},{555,1250},{408,1250},{418,1203}});
-        }
-    }
-    void arm(const Matrix& body,const Arm& limb,bool right,bool upper) {
-        const auto shoulder=Matrix::Scale(right?1.f:-1.f,1.f)*move(right?688.f:493.f,825)*body;
-        const auto e=limb.elbow,h=limb.hand;
-        transform(shoulder);
-        float dx=h.x-e.x,dy=h.y-e.y;
-        float length=std::hypot(dx,dy);
-        Point cuff=mix(h,e,std::min(38.f/std::max(length,1.f),.78f));
-        if(upper) {
-            for(float weight:{98.f,86.f})
-                line({{0,0},{.45f*e.x,.4f*e.y-10,e.x,e.y,e.x,e.y},{cuff.x,cuff.y}},
-                     weight,weight>90?ink:0x393b76);
-            line({{9,-16},{.42f*e.x,.4f*e.y-23,e.x-12,e.y-20,e.x-7,e.y-19}},15,0x434582);
-            return;
-        }
-        auto wrist=Matrix::Rotation(atan2f(-dx,dy)*360/tau)*move(h.x,h.y)*shoulder;
-        transform(wrist);
-        // Cuff opening and the little mitten. The index finger unfolds on point.
-        path({{-44,-52},{-32,-69,33,-69,44,-52},{44,-16},{30,-4,-30,-4,-44,-16}},
-             color(0xfff9ff),6);
-        float tip=limb.finger*57;
-        path({{-35,-8},{-35,-36,33,-36,35,-8},{36,7+tip},
-              {36,31+tip,8,34+tip,8,17+tip},{8,26},
-              {-1,34,-10,30,-13,27},{-25,28,-37,15,-35,-8}},color(skin),6,0x271629);
-        if(tip>12) {
-            line({{8,23},{8,6}},4,0xb36e65);
-            line({{-13,26},{-12,16}},3,0xb36e65);
-        }
-    }
 
-    void head(const Matrix& m,float curl,float fins) {
-        for(float side:{-1.f,1.f}) {
-            transform(rotate(-fins,306,588)*Matrix::Scale(side,1)*move(594,-8*side)*m);
-            path({{267,456},{359,476,374,534,466,565},
-                  {519,582,452,633,416,631},{399,650,357,648,348,641},
-                  {311,652,270,621,266,591}},color(0xc9cbf1),7);
-            path({{268,459},{341,453,373,532,466,565},
-                  {528,587,421,614,386,596},{358,603,336,600,322,589},
-                  {302,598,272,580,265,567}},color(0x3c427e),7);
+        // Legs
+        rightSock=closed({{605,997},{708,1002},{729,1185},{664,1195}});
+        rightShoe=closed({{658,1168},{730,1168},{768,1203},{770,1250},{630,1250}});
+        leftSock=closed({{473,1002},{575,997},{517,1195},{449,1185}});
+        leftShoe=closed({{449,1168},{523,1168},{555,1250},{408,1250},{418,1203}});
+
+        // Default resting arm & static wrist shapes
+        {
+            const Arm restArm;
+            const auto e=restArm.elbow, h=restArm.hand;
+            float dx=h.x-e.x, dy=h.y-e.y;
+            float length=std::hypot(dx,dy);
+            Point cuffPt=mix(h,e,std::min(38.f/std::max(length,1.f),.78f));
+            defaultSleeve=open({{0,0},{.45f*e.x,.4f*e.y-10,e.x,e.y,e.x,e.y},{cuffPt.x,cuffPt.y}});
+            defaultSleeveHi=open({{9,-16},{.42f*e.x,.4f*e.y-23,e.x-12,e.y-20,e.x-7,e.y-19}});
         }
-        transform(m);
-        // The headband under the moving cowlick.
-        path({{471,179},{504,152,542,156,573,164},{579,221},{470,230}},color(0xfaf5fb));
-        line({{468,178},{494,160,528,155,557,169}},7);
-        layer({{247,260},{321,245},{379,193},{420,192},{477,170},{541,167},{562,157},{623,87},
+        cuff=closed({{-44,-52},{-32,-69,33,-69,44,-52},{44,-16},{30,-4,-30,-4,-44,-16}});
+        restMitten=closed({{-35,-8},{-35,-36,33,-36,35,-8},{36,7},
+              {36,31,8,34,8,17},{8,26},
+              {-1,34,-10,30,-13,27},{-25,28,-37,15,-35,-8}});
+        crease1=open({{8,23},{8,6}});
+        crease2=open({{-13,26},{-12,16}});
+
+        // Head
+        finLight=closed({{267,456},{359,476,374,534,466,565},
+              {519,582,452,633,416,631},{399,650,357,648,348,641},
+              {311,652,270,621,266,591}});
+        finDark=closed({{268,459},{341,453,373,532,466,565},
+              {528,587,421,614,386,596},{358,603,336,600,322,589},
+              {302,598,272,580,265,567}});
+        headband=closed({{471,179},{504,152,542,156,573,164},{579,221},{470,230}});
+        headbandLine=open({{468,178},{494,160,528,155,557,169}});
+        faceLayer=closed({{247,260},{321,245},{379,193},{420,192},{477,170},{541,167},{562,157},{623,87},
                {916,164},{919,362},{983,402},{985,482},{944,496},
                {903,475},{896,514},{896,627,864,658,850,680},
                {832,702,802,714,775,720},{739,770,635,773,591,773},
                {476,775,414,742,393,708},{326,704,287,676,264,620},
                {231,607,230,566,243,501},{212,479}});
-        line({{409,726},{476,791,720,790,764,731}},5);
-        transform(rotate(curl,547,177)*m);
-        layer({{215,15},{604,16},{561,160},{552,206,542,210,536,219},
+        chinLine=open({{409,726},{476,791,720,790,764,731}});
+        cowlickLayer=closed({{215,15},{604,16},{561,160},{552,206,542,210,536,219},
                {548,181,540,169,533,151},{418,140},{388,182},{320,202},{317,260},{214,264}});
+
+        // Eyes & Mouth
+        rightWhite=closed({{650,594},{650,563,670,537,705,538},{740,537,763,565,763,596},
+              {763,629,746,654,712,654},{667,654,649,635,650,594}});
+        rightIris=closed({{654,595},{654,564,672,540,705,541},{736,540,759,565,759,596},
+               {759,628,742,651,712,651},{669,651,652,632,654,595}});
+        leftWhite=closed({{425,601},{425,566,451,544,477,544},{519,544,540,576,540,606},
+              {540,645,517,660,477,660},{442,663,422,638,425,601}});
+        leftIris=closed({{428,601},{429,567,452,547,477,547},{514,547,536,573,536,606},
+               {536,641,519,655,480,657},{451,661,426,639,428,601}});
+        rightLid=closed({{644,553},{668,509},{750,508},{765,521},{806,563},{806,599},
+              {782,650},{726,653},{642,646}});
+        leftLid=closed({{371,583},{407,529},{423,507},{491,518},{542,578},
+              {545,648},{485,661},{426,659},{381,625}});
+        dizzySpiral=open({{7,3},{6,-18,-21,-9,-18,9},{-13,39,36,32,34,-3},
+              {32,-60,-60,-56,-55,11},{-51,53,-10,68,33,49}});
+        happyArc=open({{-54,23},{-36,-29,27,-32,51,13}});
+        happyLash=open({{-47,8},{-65,4}});
+        closedLid=closed({{-76,3},{-47,17,1,20,56,-6},{59,1},
+              {30,34,-14,43,-54,29},{-75,31},{-66,21}});
+        closedCrease=open({{-44,-5},{-15,4,12,0,32,-9}});
+        mouthOuter=closed({{548,654},{574,661,618,657,641,651},
+              {644,733,550,738,548,654}});
+        mouthInner=closed({{557,681},{575,671,609,665,633,681},{618,720,574,728,557,681}});
+
+        // Accents & Nap
+        glintStar=closed({{0,-48},{6,-12,10,-8,36,0},{10,6,6,15,0,48},
+              {-6,15,-10,6,-36,0},{-10,-8,-6,-12,0,-48}});
+        waitQ=open({{-39,-32},{-39,-98,45,-87,42,-42},{40,-7,0,-12,0,18}});
+        sleepZ=open({{-25,-28},{25,-28},{-25,28},{25,28}});
+        sitTailBase=closed({{527,609},{611,571},{605,606},{563,645},{534,644}});
+        sitTailLayer=closed({{536,651},{588,586},{593,518},{573,488},{577,425},{706,423},
+               {706,637},{562,665}});
+        sitBodyLayer=closed({{48,20},{687,20},{684,419},{573,431},{573,471},{577,502},{566,543},{559,552},
+               {627,598,541,620,554,638},{556,656},{554,720},{48,720}});
+        sleepTailLayer=closed({{1967,317},{2130,302},{2120,549},{2041,561},{2012,518},
+               {2033,493},{2036,440},{1969,380}});
+        sleepBodyLayer=closed({{1446,146},{1953,146},{1968,388},{1988,419},{1996,458},
+               {2028,489},{2020,521},{2056,563},{2114,595},{2113,696},{1446,696}});
+        dozeTailLayer=closed({{1217,683},{1241,633},{1276,624},{1281,597},{1275,550},
+               {1285,521},{1406,530},{1411,689}});
+        dozeBodyLayer=closed({{744,31},{1374,31},{1374,487},{1275,508},{1275,527},{1266,557},{1278,580},
+               {1278,609},{1258,627},{1241,636},{1246,653},{1223,700},{744,720}});
     }
-    void eye(const Matrix& face,bool right,float blink,Face mood,float gx,float gy) {
-        transform(face);
-        // Keep the painted highlights and iris gradients. The eye whites cover
-        // only the old iris, leaving the fringe, eyelids and brows in place.
-        if(blink<=.02f && mood!=Face::Dizzy) {
-            if(std::abs(gx)+std::abs(gy)<.01f) return;
-            if(right) {
-                path({{650,594},{650,563,670,537,705,538},{740,537,763,565,763,596},
-                      {763,629,746,654,712,654},{667,654,649,635,650,594}},color(0xffffff));
-                transform(scale(.94f,.94f,705,596)*move(13*gx-3,7*gy)*face);
-                layer({{654,595},{654,564,672,540,705,541},{736,540,759,565,759,596},
-                       {759,628,742,651,712,651},{669,651,652,632,654,595}});
-            } else {
-                path({{425,601},{425,566,451,544,477,544},{519,544,540,576,540,606},
-                      {540,645,517,660,477,660},{442,663,422,638,425,601}},color(0xffffff));
-                transform(scale(.94f,.94f,482,603)*move(13*gx+3,7*gy)*face);
-                layer({{428,601},{429,567,452,547,477,547},{514,547,536,573,536,606},
-                       {536,641,519,655,480,657},{451,661,426,639,428,601}});
-            }
-            return;
+
+    ID2D1Bitmap1* targetFor(ID2D1DeviceContext* canvas,ID3D11RenderTargetView* target) {
+        for(auto& slot:targets) {
+            if(slot.view.Get()==target) return slot.bitmap.Get();
         }
-        auto lid=[&](ID2D1Brush* brush) {
-            if(right)
-                path({{644,553},{668,509},{750,508},{765,521},{806,563},{806,599},
-                      {782,650},{726,653},{642,646}},brush);
-            else
-                path({{371,583},{407,529},{423,507},{491,518},{542,578},
-                      {545,648},{485,661},{426,659},{381,625}},brush);
-        };
-        lid(color(skin));
-        float x=right?717.f:466.f,y=right?595.f:602.f;
-        auto m=Matrix::Scale(right?-1.f:1.f,1.f)*move(x,y)*face;
-        transform(m);
-        if(mood==Face::Dizzy) {
-            line({{7,3},{6,-18,-21,-9,-18,9},{-13,39,36,32,34,-3},
-                  {32,-60,-60,-56,-55,11},{-51,53,-10,68,33,49}},15,0x3e2940);
-        } else if(blink<.73f) {
-            // A short in-between drawing keeps a blink legible even at 20 Hz.
-            transform(scale(1,1-.96f*blink,x,y)*face);
-            lid(art);
-        } else if(mood==Face::Happy) {
-            line({{-54,23},{-36,-29,27,-32,51,13}},19,0x25152b);
-            line({{-47,8},{-65,4}},11,0x25152b);
-        } else {
-            path({{-76,3},{-47,17,1,20,56,-6},{59,1},
-                  {30,34,-14,43,-54,29},{-75,31},{-66,21}},color(0x231629));
-            line({{-44,-5},{-15,4,12,0,32,-9}},3,0xf59c8f);
-        }
+        ComPtr<ID3D11Resource> pixels;
+        target->GetResource(&pixels);
+        ComPtr<IDXGISurface> surface;
+        check(pixels.As(&surface),"Whale surface");
+        auto props=D::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                      D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
+        ComPtr<ID2D1Bitmap1> output;
+        check(canvas->CreateBitmapFromDxgiSurface(surface.Get(),&props,&output),"Whale target");
+        auto& slot=targets[nextSlot];
+        nextSlot=(nextSlot+1)%targets.size();
+        slot.view=target;
+        slot.bitmap=output;
+        return slot.bitmap.Get();
     }
-    void expression(const Matrix& face,const Action& a,const Pose& pose) {
-        float gx=pose.gazeX,gy=pose.gazeY;
-        if(a.face==Face::Curious) { gx=-.9f;gy=-.9f; }
-        eye(face,false,a.blink,a.face,gx,gy);
-        eye(face,true,std::max(a.wink,a.blink),a.wink>.5f?Face::Happy:a.face,gx,gy);
-        if(a.mouth<.1f) return;
-        transform(face);
-        dot(596,662,45,15,skin);
-        if(a.face==Face::Curious || (pose.clip==Clip::Wake && a.blink>.3f)) {
-            dot(596,682,28*a.mouth+10,32*a.mouth+9,lip);
-            dot(596,682,28*a.mouth+5,32*a.mouth+4,0xed7477);
-            dot(596,685+11*a.mouth,20*a.mouth+6,14*a.mouth+4,0xffb2a2);
-        } else {
-            transform(scale(.82f+.18f*a.mouth,a.mouth,595,657)*face);
-            path({{548,654},{574,661,618,657,641,651},
-                  {644,733,550,738,548,654}},color(0xbe515c),5,lip);
-            path({{557,681},{575,671,609,665,633,681},{618,720,574,728,557,681}},color(0xff9e95));
+
+    void clearTargets() {
+        for(auto& slot:targets) {
+            slot.bitmap.Reset();
+            slot.view.Reset();
         }
+        nextSlot=0;
     }
-    void bubble(const Matrix& m,float x,float y,float r) {
-        if(r<2) return;
-        transform(m);
-        dot(x,y,r,r,0x315fb4);
-        dot(x,y,r*.86f,r*.86f,0x8adaff);
-        dot(x,y-r*.1f,r*.73f,r*.7f,0xbceaff);
-        dot(x-r*.28f,y-r*.36f,r*.23f,r*.19f,0xffffff);
-        dot(x+r*.37f,y+r*.41f,r*.10f,r*.09f,0xffffff);
-    }
-    void glint(const Matrix& m,float x,float y,float r) {
-        if(r<3) return;
-        transform(Matrix::Scale(r/40,r/40)*move(x,y)*m);
-        path({{0,-48},{6,-12,10,-8,36,0},{10,6,6,15,0,48},
-              {-6,15,-10,6,-36,0},{-10,-8,-6,-12,0,-48}},
-             color(0xffdb73),5,0xb06432);
-    }
-    void nap(const Pose& p,const Matrix& scene,bool effects) {
-        const float intro=restIntro(p.clip);
-        const float phase=std::max(0.f,(p.phase-intro)/(1-intro));
-        float wave=tau*phase;
-        auto original=art;
-        art=repose;
-        if(p.clip==Clip::Sit || (p.clip==Clip::Doze && p.phase<.08f)) {
-            bool sleepy=p.clip==Clip::Doze;
-            float land=sleepy?0.f:pulse(p.phase,.07f,.12f,.12f,.18f);
-            float rise=1.60f+.014f*sinf(wave)-.074f*land;
-            auto m=move(-383,-704)*Matrix::Scale(1.60f,rise)*move(625,1230)*scene;
-            transform(rotate(6*sinf(wave*2),572,606)*m);
-            path({{527,609},{611,571},{605,606},{563,645},{534,644}},color(0x383e79));
-            layer({{536,651},{588,586},{593,518},{573,488},{577,425},{706,423},
-                   {706,637},{562,665}});
-            transform(m);
-            layer({{48,20},{687,20},{684,419},{573,431},{573,471},{577,502},{566,543},{559,552},
-                   {627,598,541,620,554,638},{556,656},{554,720},{48,720}});
-            art=original;
-            float blink=sleepy?ease(p.phase,0,.055f):
-                        1-ease(p.phase,.10f,.13f)+pulse(phase,.59f,.61f,.64f,.67f);
-            auto face=Matrix::Scale(.606f,.606f)*move(9,10)*m;
-            eye(face,false,blink,Face::Proud,0,0);
-            eye(move(7,0)*face,true,blink,Face::Proud,0,0);
-            return;
-        }
-        bool sleeping=p.clip==Clip::Sleep;
-        if(sleeping) {
-            auto m=move(-1781,-678)*Matrix::Scale(1.63f,1.63f+.03f*sinf(wave))*move(625,1230)*scene;
-            transform(rotate(6*sinf(wave-.6f),2041,522)*m);
-            layer({{1967,317},{2130,302},{2120,549},{2041,561},{2012,518},
-                   {2033,493},{2036,440},{1969,380}});
-            transform(m);
-            layer({{1446,146},{1953,146},{1968,388},{1988,419},{1996,458},
-                   {2028,489},{2020,521},{2056,563},{2114,595},{2113,696},{1446,696}});
-        } else {
-            float nod=.08f*pulse(p.phase,.07f,.13f,.13f,.2f);
-            auto m=move(-1079,-704)*Matrix::Scale(1.60f,1.60f+.022f*sinf(wave)-nod)*move(625,1230)*scene;
-            transform(rotate(4*sinf(wave-1),1244,645)*m);
-            layer({{1217,683},{1241,633},{1276,624},{1281,597},{1275,550},
-                   {1285,521},{1406,530},{1411,689}});
-            transform(m);
-            layer({{744,31},{1374,31},{1374,487},{1275,508},{1275,527},{1266,557},{1278,580},
-                   {1278,609},{1258,627},{1241,636},{1246,653},{1223,700},{744,720}});
-        }
-        art=original;
-        if(!effects || p.phase<intro) return;
-        for(int j=0;j<3;++j) {
-            float u=fmodf(phase+j/3.f,1.f);
-            float z=(.45f+.78f*u)*pulse(u,0,.16f,.78f,1);
-            if(z<.04f) continue;
-            float x=(sleeping?860.f:1000.f)+139*u+23*sinf(tau*u);
-            float y=(sleeping?547.f:370.f)-271*u;
-            transform(rotate(-11,0,0)*Matrix::Scale(z,z)*move(x,y)*scene);
-            for(float thick:{21.f,11.f})
-                line({{-25,-28},{25,-28},{-25,28},{25,28}},thick,thick>15?0xffffff:0x4767bf);
-        }
-    }
-    // Successive three-quarter, profile and back drawings share a pivot at
-    // the shoes. Projected width changes between the key angles.
-    bool spin(float t,const Matrix& scene,bool effects) {
-        float cycle=2*ease(t,0,1);
-        float angle=(cycle-floorf(cycle))*360;
-        float yaw=angle>180?360-angle:angle;
-        float arc=cycle*tau;
-        float k=pulse(t,.03f,.21f,.76f,.97f);
-        if(effects) {
-            for(int j=0;j<4;++j) {
-                float u=arc+j*tau/4;
-                bubble(scene,622+591*cosf(u),688+231*sinf(u*2),k*(21+10*cosf(u)));
-            }
-        }
-        if(yaw<22.5f) return false;
-        bool back=yaw>=135;
-        bool profile=!back && yaw>=67.5f;
-        Rect crop=back?Rect{1467,15,2056,710}:
-                  profile?Rect{876,15,1359,710}:Rect{127,15,695,710};
-        float pivot=back?1790.f:profile?1023.f:364.f;
-        float width=1+.095f*(cosf(arc*2)-(back?1.f:profile?-1.f:0.f));
-        float direction=angle>180 && !back?-1.f:1.f;
-        float lift=k*(44+26*sinf(arc*2));
-        auto m=move(-pivot,-700)*Matrix::Scale(direction*width*1.75f,1.75f)*
-               rotate(3*sinf(arc),0,0)*move(610,1231-lift)*scene;
-        transform(m);
-        dc->DrawBitmap(turn,&crop,1,D2D1_INTERPOLATION_MODE_LINEAR,&crop);
-        return true;
-    }
-    void accents(const Pose& pose,const Action& a,const Matrix& body,const Matrix& face,
-                 const Matrix& scene) {
-        float t=pose.phase,w=t*tau;
-        float k=pulse(t,.06f,.28f,.60f,.93f);
-        switch(pose.clip) {
-        case Clip::Left: case Clip::Right: case Clip::Drag: {
-            bool drag=pose.clip==Clip::Drag;
-            bool right=pose.clip==Clip::Right || (drag && pose.gazeX>=0);
-            auto& arm=right?a.right:a.left;
-            auto m=Matrix::Scale(right?1.f:-1.f,1.f)*move(right?688.f:493.f,825)*body;
-            float theta=atan2f(arm.hand.y-arm.elbow.y,arm.hand.x-arm.elbow.x);
-            auto hand=rotate(theta*360/tau,0,0)*move(arm.hand.x,arm.hand.y)*m;
-            if(drag) {
-                bubble(hand,159+17*cosf(w),-18+10*sinf(w),39+6*sinf(w));
-                bubble(hand,214,25+22*cosf(w),15);
-            } else {
-                glint(hand,154,-21,47*k);
-                bubble(hand,210,21,17*k);
-                bubble(hand,144,-110,22*k);
-            }
-            break;
-        }
-        case Clip::Both:
-            glint(face,156,325,k*(68+11*sinf(w*3)));
-            glint(face,1008,224,k*(54+13*cosf(w*3)));
-            bubble(face,244,215,k*24);
-            break;
-        case Clip::Wake: case Clip::Meow:
-            for(float side:{-1.f,1.f}) {
-                float u=pulse(t,.08f,.26f,.73f,.95f);
-                glint(body,593+side*453,379-43*sinf(2*w+side),45*u);
-                bubble(body,593+side*536,741-58*cosf(w+side),33*u);
-                bubble(body,593+side*479,818+24*sinf(w),14*u);
-            }
-            break;
-        case Clip::Wait:
-            transform(rotate(-12,0,0)*move(147,305+22*sinf(w))*scene);
-            for(float thick:{36.f,22.f}) {
-                unsigned c=thick>30?0xffffff:0x4767bf;
-                line({{-39,-32},{-39,-98,45,-87,42,-42},{40,-7,0,-12,0,18}},thick,c);
-                dot(0,57,thick*.6f,thick*.6f,c);
-            }
-            break;
-        case Clip::Tumble:
-            for(int j=0;j<3;++j) {
-                float u=3*w+tau*j/3;
-                glint(scene,587+431*cosf(u),166+56*sinf(u),
-                      (41+11*sinf(u))*pulse(t,0,.15f,.80f,.98f));
-            }
-            break;
-        case Clip::Scroll:
-            for(int j=0;j<4;++j) {
-                float u=pose.direction*(w+j*tau/4);
-                bubble(scene,625+566*sinf(u),637-568*cosf(u),k*(24+13*cosf(u)));
-            }
-            break;
-        default:break;
-        }
-    }
-    void actor(const Pose& pose,const Matrix& scene,bool effects) {
-        if((pose.clip==Clip::Sit && pose.phase>=.08f) || pose.clip==Clip::Doze || pose.clip==Clip::Sleep) {
-            nap(pose,scene,effects);
-            return;
-        }
-        if(pose.clip==Clip::Wake && pose.phase<.1f) {
-            Pose seated;
-            seated.clip=Clip::Doze;
-            seated.phase=.3f;
-            nap(seated,scene,false);
-            return;
-        }
-        if(pose.clip==Clip::Spin && spin(pose.phase,scene,effects)) return;
-        auto a=motion(pose);
-        float fit=1-.15f*fabsf(sinf(a.roll*tau/180));
-        auto base=rotate(a.roll,625,637)*scale(fit,fit,625,637)*scene;
-        auto feet=rotate(a.tilt,593,868)*move(0,a.bob*a.jump)*base;
-        auto body=move(0,a.bob*(1-a.jump))*feet;
-        auto face=rotate(a.nod,593,757)*move(a.turn,a.lift)*body;
-        hair(body,a.hair,a.tail);
-        leg(feet,false,31*a.step+14*a.jump,std::max(0.f,45*a.step));
-        leg(feet,true,31*a.step-14*a.jump,std::max(0.f,-45*a.step));
-        arm(body,a.left,false,true);
-        arm(body,a.right,true,true);
-        dress(body,a.skirt);
-        head(face,a.curl,a.ears);
-        expression(face,a,pose);
-        arm(body,a.left,false,false);
-        arm(body,a.right,true,false);
-        if(effects) accents(pose,a,body,face,scene);
-    }
+
+    void drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1BitmapBrush* art,
+                   ID2D1StrokeStyle* round,ID2D1BitmapBrush* repose,ID2D1Bitmap* turn,
+                   ID2D1LinearGradientBrush* locks,const Pose& pose,const Matrix& scene,bool effects);
 };
+
+void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1BitmapBrush* art,
+                             ID2D1StrokeStyle* round,ID2D1BitmapBrush* repose,ID2D1Bitmap* turn,
+                             ID2D1LinearGradientBrush* locks,const Pose& pose,const Matrix& scene,bool effects) {
+    struct Painter {
+        ID2D1DeviceContext* dc;
+        ID2D1Factory* factory;
+        ID2D1BitmapBrush* art;
+        ID2D1StrokeStyle* round;
+        ID2D1BitmapBrush* repose;
+        ID2D1Bitmap* turn;
+        ID2D1LinearGradientBrush* locks;
+        Whale::Cache& cache;
+
+        ID2D1Brush* brush(BrushId id) const { return cache.brushes[id].Get(); }
+        void transform(const Matrix& m) { dc->SetTransform(m); }
+        void fill(const ComPtr<ID2D1PathGeometry>& g,ID2D1Brush* b) { dc->FillGeometry(g.Get(),b); }
+        void stroke(const ComPtr<ID2D1PathGeometry>& g,float weight,BrushId outline=BInk) {
+            dc->DrawGeometry(g.Get(),brush(outline),weight,round);
+        }
+        void shape(const ComPtr<ID2D1PathGeometry>& g,ID2D1Brush* b,float weight,BrushId outline=BInk) {
+            fill(g,b);
+            stroke(g,weight,outline);
+        }
+        void layer(const ComPtr<ID2D1PathGeometry>& g) { fill(g,art); }
+        void dot(float x,float y,float rx,float ry,BrushId id) {
+            dc->FillEllipse({{x,y},rx,ry},brush(id));
+        }
+
+        // Complete the shapes covered by the face, sleeves and skirt in the
+        // painting. The inner and outer locks pivot independently at the crown.
+        void hair(const Matrix& body,float sway,float flick) {
+            transform(rotate(flick,810,1085)*body);
+            shape(cache.tailOuter,brush(BTailOuter),8);
+            fill(cache.tailInner,brush(BTailInner));
+
+            transform(rotate(sway,592,557)*body);
+            shape(cache.backHair,brush(BBackHair),8);
+            // The gap inside the left curl stays open to the background.
+            shape(cache.leftCurl,locks,7);
+            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            fill(cache.leftHoleFill,brush(BClear));
+            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            stroke(cache.leftHoleLine,6);
+            fill(cache.leftCurlHi,brush(BCurlHi));
+            shape(cache.rightCurl,locks,7);
+            fill(cache.rightCurlHi,brush(BCurlHi));
+            stroke(cache.rightCurlLine,5);
+            // Face-framing curls in the original two blues.
+            for(float side:{-1.f,1.f}) {
+                transform(Matrix::Scale(side,1)*move(590,0)*rotate(sway*.54f,594,582)*body);
+                shape(cache.frameCurl,locks,7);
+                fill(cache.frameCurlHi,brush(BCurlHi));
+                stroke(cache.frameCurlLine,5,BFrameLine);
+            }
+        }
+        void dress(const Matrix& body,float flare) {
+            transform(body);
+            shape(cache.neck,brush(BSkin),6);
+            shape(cache.topBase,brush(BTopBase),6);
+            layer(cache.topLayer);
+            transform(rotate(flare,593,905)*body);
+            shape(cache.skirtBase,brush(BSkirtBase),7);
+            layer(cache.skirtLayer);
+        }
+        void leg(const Matrix& feet,bool right,float stride,float lift) {
+            const float x=right?685.f:495.f;
+            transform(rotate(stride,x,1095)*move(0,-lift)*feet);
+            // Extend each sock past the hem as the skirt rocks.
+            if(right) {
+                shape(cache.rightSock,brush(BSock),6);
+                layer(cache.rightShoe);
+            } else {
+                shape(cache.leftSock,brush(BSock),6);
+                layer(cache.leftShoe);
+            }
+        }
+        void arm(const Matrix& body,const Arm& limb,bool right,bool upper) {
+            const auto shoulder=Matrix::Scale(right?1.f:-1.f,1.f)*move(right?688.f:493.f,825)*body;
+            const auto e=limb.elbow,h=limb.hand;
+            float dx=h.x-e.x,dy=h.y-e.y;
+            auto& slot=cache.dynArm[right?1:0];
+            if(upper) {
+                transform(shoulder);
+                if(e.x==63.f && e.y==33.f && h.x==24.f && h.y==100.f) {
+                    stroke(cache.defaultSleeve,98.f,BInk);
+                    stroke(cache.defaultSleeve,86.f,BSleeve);
+                    stroke(cache.defaultSleeveHi,15.f,BSleeveHi);
+                    return;
+                }
+                if(!slot.hasSleeve || slot.elbow.x!=e.x || slot.elbow.y!=e.y ||
+                   slot.hand.x!=h.x || slot.hand.y!=h.y) {
+                    float length=std::hypot(dx,dy);
+                    Point cuffPt=mix(h,e,std::min(38.f/std::max(length,1.f),.78f));
+                    slot.sleeve=buildPath(factory,{{0,0},{.45f*e.x,.4f*e.y-10,e.x,e.y,e.x,e.y},{cuffPt.x,cuffPt.y}},false);
+                    slot.highlight=buildPath(factory,{{9,-16},{.42f*e.x,.4f*e.y-23,e.x-12,e.y-20,e.x-7,e.y-19}},false);
+                    slot.elbow=e;
+                    slot.hand=h;
+                    slot.hasSleeve=true;
+                }
+                stroke(slot.sleeve,98.f,BInk);
+                stroke(slot.sleeve,86.f,BSleeve);
+                stroke(slot.highlight,15.f,BSleeveHi);
+                return;
+            }
+            auto wrist=Matrix::Rotation(atan2f(-dx,dy)*360/tau)*move(h.x,h.y)*shoulder;
+            transform(wrist);
+            // Cuff opening and the little mitten. The index finger unfolds on point.
+            shape(cache.cuff,brush(BCuff),6);
+            float tip=limb.finger*57;
+            if(tip==0.f) {
+                shape(cache.restMitten,brush(BSkin),6,BMittenOut);
+                return;
+            }
+            if(slot.tip!=tip || !slot.mitten) {
+                slot.mitten=buildPath(factory,{{-35,-8},{-35,-36,33,-36,35,-8},{36,7+tip},
+                      {36,31+tip,8,34+tip,8,17+tip},{8,26},
+                      {-1,34,-10,30,-13,27},{-25,28,-37,15,-35,-8}},true);
+                slot.tip=tip;
+            }
+            shape(slot.mitten,brush(BSkin),6,BMittenOut);
+            if(tip>12) {
+                stroke(cache.crease1,4,BCrease);
+                stroke(cache.crease2,3,BCrease);
+            }
+        }
+
+        void head(const Matrix& m,float curl,float fins) {
+            for(float side:{-1.f,1.f}) {
+                transform(rotate(-fins,306,588)*Matrix::Scale(side,1)*move(594,-8*side)*m);
+                shape(cache.finLight,brush(BFinLight),7);
+                shape(cache.finDark,brush(BFinDark),7);
+            }
+            transform(m);
+            // The headband under the moving cowlick.
+            fill(cache.headband,brush(BHeadband));
+            stroke(cache.headbandLine,7);
+            layer(cache.faceLayer);
+            stroke(cache.chinLine,5);
+            transform(rotate(curl,547,177)*m);
+            layer(cache.cowlickLayer);
+        }
+        void eye(const Matrix& face,bool right,float blink,Face mood,float gx,float gy) {
+            // Keep the painted highlights and iris gradients. The eye whites cover
+            // only the old iris, leaving the fringe, eyelids and brows in place.
+            if(blink<=.02f && mood!=Face::Dizzy) {
+                if(std::abs(gx)+std::abs(gy)<.01f) return;
+                transform(face);
+                if(right) {
+                    fill(cache.rightWhite,brush(BWhite));
+                    transform(scale(.94f,.94f,705,596)*move(13*gx-3,7*gy)*face);
+                    layer(cache.rightIris);
+                } else {
+                    fill(cache.leftWhite,brush(BWhite));
+                    transform(scale(.94f,.94f,482,603)*move(13*gx+3,7*gy)*face);
+                    layer(cache.leftIris);
+                }
+                return;
+            }
+            transform(face);
+            const auto& lidGeom=right?cache.rightLid:cache.leftLid;
+            fill(lidGeom,brush(BSkin));
+            float x=right?717.f:466.f,y=right?595.f:602.f;
+            if(mood!=Face::Dizzy && blink<.73f) {
+                // A short in-between drawing keeps a blink legible even at 20 Hz.
+                transform(scale(1,1-.96f*blink,x,y)*face);
+                layer(lidGeom);
+                return;
+            }
+            transform(Matrix::Scale(right?-1.f:1.f,1.f)*move(x,y)*face);
+            if(mood==Face::Dizzy) {
+                stroke(cache.dizzySpiral,15,BDizzy);
+            } else if(mood==Face::Happy) {
+                stroke(cache.happyArc,19,BHappy);
+                stroke(cache.happyLash,11,BHappy);
+            } else {
+                fill(cache.closedLid,brush(BClosedLid));
+                stroke(cache.closedCrease,3,BClosedCrease);
+            }
+        }
+        void expression(const Matrix& face,const Action& a,const Pose& pose) {
+            float gx=pose.gazeX,gy=pose.gazeY;
+            if(a.face==Face::Curious) { gx=-.9f;gy=-.9f; }
+            eye(face,false,a.blink,a.face,gx,gy);
+            eye(face,true,std::max(a.wink,a.blink),a.wink>.5f?Face::Happy:a.face,gx,gy);
+            if(a.mouth<.1f) return;
+            transform(face);
+            dot(596,662,45,15,BSkin);
+            if(a.face==Face::Curious || (pose.clip==Clip::Wake && a.blink>.3f)) {
+                dot(596,682,28*a.mouth+10,32*a.mouth+9,BLip);
+                dot(596,682,28*a.mouth+5,32*a.mouth+4,BMouthMid);
+                dot(596,685+11*a.mouth,20*a.mouth+6,14*a.mouth+4,BMouthLo);
+            } else {
+                transform(scale(.82f+.18f*a.mouth,a.mouth,595,657)*face);
+                shape(cache.mouthOuter,brush(BMouthOuter),5,BLip);
+                fill(cache.mouthInner,brush(BMouthInner));
+            }
+        }
+        void bubbleRaw(float x,float y,float r) {
+            if(r<2) return;
+            dot(x,y,r,r,BBub0);
+            dot(x,y,r*.86f,r*.86f,BBub1);
+            dot(x,y-r*.1f,r*.73f,r*.7f,BBub2);
+            dot(x-r*.28f,y-r*.36f,r*.23f,r*.19f,BWhite);
+            dot(x+r*.37f,y+r*.41f,r*.10f,r*.09f,BWhite);
+        }
+        void bubble(const Matrix& m,float x,float y,float r) {
+            if(r<2) return;
+            transform(m);
+            bubbleRaw(x,y,r);
+        }
+        void glint(const Matrix& m,float x,float y,float r) {
+            if(r<3) return;
+            transform(Matrix::Scale(r/40,r/40)*move(x,y)*m);
+            shape(cache.glintStar,brush(BGlintFill),5,BGlintOut);
+        }
+        void nap(const Pose& p,const Matrix& scene,bool effects) {
+            const float intro=restIntro(p.clip);
+            const float phase=std::max(0.f,(p.phase-intro)/(1-intro));
+            float wave=tau*phase;
+            auto original=art;
+            art=repose;
+            if(p.clip==Clip::Sit || (p.clip==Clip::Doze && p.phase<.08f)) {
+                bool sleepy=p.clip==Clip::Doze;
+                float land=sleepy?0.f:pulse(p.phase,.07f,.12f,.12f,.18f);
+                float rise=1.60f+.014f*sinf(wave)-.074f*land;
+                auto m=move(-383,-704)*Matrix::Scale(1.60f,rise)*move(625,1230)*scene;
+                transform(rotate(6*sinf(wave*2),572,606)*m);
+                fill(cache.sitTailBase,brush(BSitTail));
+                layer(cache.sitTailLayer);
+                transform(m);
+                layer(cache.sitBodyLayer);
+                art=original;
+                float blink=sleepy?ease(p.phase,0,.055f):
+                            1-ease(p.phase,.10f,.13f)+pulse(phase,.59f,.61f,.64f,.67f);
+                auto face=Matrix::Scale(.606f,.606f)*move(9,10)*m;
+                eye(face,false,blink,Face::Proud,0,0);
+                eye(move(7,0)*face,true,blink,Face::Proud,0,0);
+                return;
+            }
+            bool sleeping=p.clip==Clip::Sleep;
+            if(sleeping) {
+                auto m=move(-1781,-678)*Matrix::Scale(1.63f,1.63f+.03f*sinf(wave))*move(625,1230)*scene;
+                transform(rotate(6*sinf(wave-.6f),2041,522)*m);
+                layer(cache.sleepTailLayer);
+                transform(m);
+                layer(cache.sleepBodyLayer);
+            } else {
+                float nod=.08f*pulse(p.phase,.07f,.13f,.13f,.2f);
+                auto m=move(-1079,-704)*Matrix::Scale(1.60f,1.60f+.022f*sinf(wave)-nod)*move(625,1230)*scene;
+                transform(rotate(4*sinf(wave-1),1244,645)*m);
+                layer(cache.dozeTailLayer);
+                transform(m);
+                layer(cache.dozeBodyLayer);
+            }
+            art=original;
+            if(!effects || p.phase<intro) return;
+            for(int j=0;j<3;++j) {
+                float u=fmodf(phase+j/3.f,1.f);
+                float z=(.45f+.78f*u)*pulse(u,0,.16f,.78f,1);
+                if(z<.04f) continue;
+                float x=(sleeping?860.f:1000.f)+139*u+23*sinf(tau*u);
+                float y=(sleeping?547.f:370.f)-271*u;
+                transform(rotate(-11,0,0)*Matrix::Scale(z,z)*move(x,y)*scene);
+                stroke(cache.sleepZ,21.f,BWhite);
+                stroke(cache.sleepZ,11.f,BAccentBlue);
+            }
+        }
+        // Successive three-quarter, profile and back drawings share a pivot at
+        // the shoes. Projected width changes between the key angles.
+        bool spin(float t,const Matrix& scene,bool effects) {
+            float cycle=2*ease(t,0,1);
+            float angle=(cycle-floorf(cycle))*360;
+            float yaw=angle>180?360-angle:angle;
+            float arc=cycle*tau;
+            float k=pulse(t,.03f,.21f,.76f,.97f);
+            if(effects && k>0.f) {
+                transform(scene);
+                for(int j=0;j<4;++j) {
+                    float u=arc+j*tau/4;
+                    bubbleRaw(622+591*cosf(u),688+231*sinf(u*2),k*(21+10*cosf(u)));
+                }
+            }
+            if(yaw<22.5f) return false;
+            bool back=yaw>=135;
+            bool profile=!back && yaw>=67.5f;
+            Rect crop=back?Rect{1467,15,2056,710}:
+                      profile?Rect{876,15,1359,710}:Rect{127,15,695,710};
+            float pivot=back?1790.f:profile?1023.f:364.f;
+            float width=1+.095f*(cosf(arc*2)-(back?1.f:profile?-1.f:0.f));
+            float direction=angle>180 && !back?-1.f:1.f;
+            float lift=k*(44+26*sinf(arc*2));
+            auto m=move(-pivot,-700)*Matrix::Scale(direction*width*1.75f,1.75f)*
+                   rotate(3*sinf(arc),0,0)*move(610,1231-lift)*scene;
+            transform(m);
+            dc->DrawBitmap(turn,&crop,1,D2D1_INTERPOLATION_MODE_LINEAR,&crop);
+            return true;
+        }
+        void accents(const Pose& pose,const Action& a,const Matrix& body,const Matrix& face,
+                     const Matrix& scene) {
+            float t=pose.phase,w=t*tau;
+            float k=pulse(t,.06f,.28f,.60f,.93f);
+            switch(pose.clip) {
+            case Clip::Left: case Clip::Right: case Clip::Drag: {
+                bool drag=pose.clip==Clip::Drag;
+                bool right=pose.clip==Clip::Right || (drag && pose.gazeX>=0);
+                auto& arm=right?a.right:a.left;
+                auto m=Matrix::Scale(right?1.f:-1.f,1.f)*move(right?688.f:493.f,825)*body;
+                float theta=atan2f(arm.hand.y-arm.elbow.y,arm.hand.x-arm.elbow.x);
+                auto hand=rotate(theta*360/tau,0,0)*move(arm.hand.x,arm.hand.y)*m;
+                if(drag) {
+                    transform(hand);
+                    bubbleRaw(159+17*cosf(w),-18+10*sinf(w),39+6*sinf(w));
+                    bubbleRaw(214,25+22*cosf(w),15);
+                } else {
+                    glint(hand,154,-21,47*k);
+                    if(k>0.f) {
+                        transform(hand);
+                        bubbleRaw(210,21,17*k);
+                        bubbleRaw(144,-110,22*k);
+                    }
+                }
+                break;
+            }
+            case Clip::Both:
+                glint(face,156,325,k*(68+11*sinf(w*3)));
+                glint(face,1008,224,k*(54+13*cosf(w*3)));
+                bubble(face,244,215,k*24);
+                break;
+            case Clip::Wake: case Clip::Meow: {
+                float u=pulse(t,.08f,.26f,.73f,.95f);
+                if(u<=0.f) break;
+                for(float side:{-1.f,1.f}) {
+                    glint(body,593+side*453,379-43*sinf(2*w+side),45*u);
+                    transform(body);
+                    bubbleRaw(593+side*536,741-58*cosf(w+side),33*u);
+                    bubbleRaw(593+side*479,818+24*sinf(w),14*u);
+                }
+                break;
+            }
+            case Clip::Wait:
+                transform(rotate(-12,0,0)*move(147,305+22*sinf(w))*scene);
+                stroke(cache.waitQ,36.f,BWhite);
+                dot(0,57,36.f*.6f,36.f*.6f,BWhite);
+                stroke(cache.waitQ,22.f,BAccentBlue);
+                dot(0,57,22.f*.6f,22.f*.6f,BAccentBlue);
+                break;
+            case Clip::Tumble:
+                for(int j=0;j<3;++j) {
+                    float u=3*w+tau*j/3;
+                    glint(scene,587+431*cosf(u),166+56*sinf(u),
+                          (41+11*sinf(u))*pulse(t,0,.15f,.80f,.98f));
+                }
+                break;
+            case Clip::Scroll:
+                if(k>0.f) {
+                    transform(scene);
+                    for(int j=0;j<4;++j) {
+                        float u=pose.direction*(w+j*tau/4);
+                        bubbleRaw(625+566*sinf(u),637-568*cosf(u),k*(24+13*cosf(u)));
+                    }
+                }
+                break;
+            default:break;
+            }
+        }
+        void actor(const Pose& pose,const Matrix& scene,bool effects) {
+            if((pose.clip==Clip::Sit && pose.phase>=.08f) || pose.clip==Clip::Doze || pose.clip==Clip::Sleep) {
+                nap(pose,scene,effects);
+                return;
+            }
+            if(pose.clip==Clip::Wake && pose.phase<.1f) {
+                Pose seated;
+                seated.clip=Clip::Doze;
+                seated.phase=.3f;
+                nap(seated,scene,false);
+                return;
+            }
+            if(pose.clip==Clip::Spin && spin(pose.phase,scene,effects)) return;
+            auto a=motion(pose);
+            float fit=1-.15f*fabsf(sinf(a.roll*tau/180));
+            auto base=rotate(a.roll,625,637)*scale(fit,fit,625,637)*scene;
+            auto feet=rotate(a.tilt,593,868)*move(0,a.bob*a.jump)*base;
+            auto body=move(0,a.bob*(1-a.jump))*feet;
+            auto face=rotate(a.nod,593,757)*move(a.turn,a.lift)*body;
+            hair(body,a.hair,a.tail);
+            leg(feet,false,31*a.step+14*a.jump,std::max(0.f,45*a.step));
+            leg(feet,true,31*a.step-14*a.jump,std::max(0.f,-45*a.step));
+            arm(body,a.left,false,true);
+            arm(body,a.right,true,true);
+            dress(body,a.skirt);
+            head(face,a.curl,a.ears);
+            expression(face,a,pose);
+            arm(body,a.left,false,false);
+            arm(body,a.right,true,false);
+            if(effects) accents(pose,a,body,face,scene);
+        }
+    };
+    Painter g{dc,factory,art,round,repose,turn,locks,*this};
+    g.actor(pose,scene,effects);
 }
 
 Whale::Whale(HINSTANCE module,ID3D11Device* device) {
@@ -675,7 +928,6 @@ Whale::Whale(HINSTANCE module,ID3D11Device* device) {
     stroke.startCap=stroke.endCap=D2D1_CAP_STYLE_ROUND;
     stroke.lineJoin=D2D1_LINE_JOIN_ROUND;
     check(factory->CreateStrokeStyle(stroke,nullptr,0,round.GetAddressOf()),"Whale stroke");
-    check(canvas->CreateSolidColorBrush(D::ColorF(ink),&paint),"Whale paint");
     ComPtr<IWICImagingFactory> wic;
     check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)),"Whale WIC");
     auto load=[&](int id,Bitmap& bitmap,UINT width,UINT height) {
@@ -723,25 +975,25 @@ Whale::Whale(HINSTANCE module,ID3D11Device* device) {
     check(canvas->CreateGradientStopCollection(colors,ARRAYSIZE(colors),&ramp),"Whale colors");
     check(canvas->CreateLinearGradientBrush(D::LinearGradientBrushProperties({0,558},{0,1049}),
                                            ramp.Get(),&locks),"Whale hair");
+    cache=std::make_unique<Cache>(factory.Get(),canvas.Get());
+}
+
+Whale::~Whale()=default;
+
+void Whale::releaseTargets() {
+    if(cache) cache->clearTargets();
 }
 
 void Whale::draw(ID3D11RenderTargetView* target,const Pose& pose,const Shot& shot,int samples) {
-    ComPtr<ID3D11Resource> pixels;
-    target->GetResource(&pixels);
-    ComPtr<IDXGISurface> surface;
-    check(pixels.As(&surface),"Whale surface");
-    auto props=D::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                                  D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
-    ComPtr<ID2D1Bitmap1> output;
-    check(canvas->CreateBitmapFromDxgiSurface(surface.Get(),&props,&output),"Whale target");
-    canvas->SetTarget(output.Get());
+    auto* output=cache->targetFor(canvas.Get(),target);
+    canvas->SetTarget(output);
     canvas->BeginDraw();
     canvas->Clear(D::ColorF(0,0.f));
-    Painter g{canvas.Get(),factory.Get(),paint.Get(),illustration.Get(),round.Get(),repose.Get(),turn.Get(),locks.Get()};
     float ratio=samples*shot.size/1188.f;
     auto scene=move(-625,-637)*Matrix::Scale(ratio,ratio)*move(.5f*shot.width*samples,.5f*shot.height*samples);
     try {
-        g.actor(pose,scene,shot.effects);
+        cache->drawActor(canvas.Get(),factory.Get(),illustration.Get(),round.Get(),
+                         repose.Get(),turn.Get(),locks.Get(),pose,scene,shot.effects);
     } catch(...) {
         canvas->EndDraw();
         canvas->SetTarget(nullptr);
