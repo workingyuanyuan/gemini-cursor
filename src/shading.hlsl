@@ -309,20 +309,33 @@ void sparkle(inout float4 v,float2 p,float r,float phase) {
 float4 finishCat(float4 frag:SV_POSITION) : SV_Target {
     int ss=int(size.w);
     int2 p=int2(frag.xy)*ss;
-    int radius=max(1,(int)round((.024*size.z+.18)*size.w));
+    // The snow-white dragon needs a smaller violet rim than the indigo cat.
+    bool dragon=options.w==7;
+    int radius=max(1,(int)round(((dragon?.010:.024)*size.z+.18)*size.w));
     int a=(int)round(.924*radius),b=(int)round(.383*radius);
     float4 c=0;
     [loop] for(int j=0;j<ss;j++) {
         [loop] for(int i=0;i<ss;i++) {
             int2 q=p+int2(i,j);
             float z=depthAt(q);
-            if(z<.9999) c+=float4(pigmentMap.Load(int3(q,0)).rgb,1);
+            if(z<.9999) {
+                float3 pigment=pigmentMap.Load(int3(q,0)).rgb;
+                if(dragon) {
+                    // Gently separate white overlapping limbs and the chin.
+                    int d=max(1,radius>>1);
+                    float2 jump=float2(depthAt(q+int2(d,0))+depthAt(q-int2(d,0)),
+                                       depthAt(q+int2(0,d))+depthAt(q-int2(0,d)))-2*z;
+                    pigment*=lerp(1,float3(.75,.67,.88),smoothstep(.022,.065,max(jump.x,jump.y)));
+                }
+                c+=float4(pigment,1);
+            }
             else {
                 float4 offAxis=float4(depthAt(q+int2(a,b)),depthAt(q+int2(-a,b)),
                                       depthAt(q+int2(b,-a)),depthAt(q+int2(-b,-a)));
                 float4 opposite=float4(depthAt(q-int2(a,b)),depthAt(q-int2(-a,b)),
                                        depthAt(q-int2(b,-a)),depthAt(q-int2(-b,-a)));
-                c+=(float4)saturate(ringCoverage(q,radius)+dot(1-step(.9999,min(offAxis,opposite)),1));
+                float coverage=saturate(ringCoverage(q,radius)+dot(1-step(.9999,min(offAxis,opposite)),1));
+                c+=coverage*(dragon?float4(.34,.22,.47,1):float4(1,1,1,1));
             }
         }
     }

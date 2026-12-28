@@ -5,7 +5,7 @@
 #include <wrl/client.h>
 
 class Whale;
-class Dragon;
+class DragonGirl;
 
 // A single D2D device and set of surface wrappers for all flat looks.
 class FlatCanvas {
@@ -23,7 +23,7 @@ class FlatCanvas {
     size_t nextSlot=0;
     ID2D1Bitmap1* targetFor(ID3D11RenderTargetView* target);
     std::unique_ptr<Whale> whale;
-    std::unique_ptr<Dragon> dragon;
+    std::unique_ptr<DragonGirl> dragon;
 public:
     FlatCanvas(HINSTANCE instance,ID3D11Device* device);
     ~FlatCanvas();

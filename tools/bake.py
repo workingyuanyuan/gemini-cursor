@@ -131,9 +131,10 @@ def gltf(dest,m,mesh,animations,model_name='Gemini'):
              meshes=[dict(name=model_name,primitives=[primitive])],
              materials=[dict(name='Hand-painted',doubleSided=True,pbrMetallicRoughness=dict(metallicFactor=0,roughnessFactor=.8))],
              accessors=accessors,bufferViews=views,buffers=[dict(byteLength=len(blob))])
-    if model_name=='GeminiCat':
+    if model_name in ('GeminiCat','WhiteDragon'):
         doc['extensionsUsed']=['KHR_materials_unlit']
-        doc['materials'][0].update(name='Indigo',extensions={'KHR_materials_unlit':{}})
+        doc['materials'][0].update(name='Indigo' if model_name=='GeminiCat' else 'White Dragon',
+                                   extensions={'KHR_materials_unlit':{}})
     glb.write(dest,doc,blob)
 
 
@@ -149,7 +150,8 @@ def bake(name,model_name,create_model,make_motion):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('model',nargs='?',choices=('gemini','cat'),help='Bake a single model (default: both).')
+    parser.add_argument('model',nargs='?',choices=('gemini','cat','dragon'),
+                        help='Bake a single model (default: all).')
     args=parser.parse_args()
     for d in ('build','models'): (ROOT/d).mkdir(exist_ok=True)
     if args.model in (None,'gemini'):
@@ -157,3 +159,6 @@ if __name__=='__main__':
     if args.model in (None,'cat'):
         from cat import create as create_cat, motion as cat_motion
         bake('cat','GeminiCat',create_cat,cat_motion)
+    if args.model in (None,'dragon'):
+        from dragon import create as create_dragon, motion as dragon_motion
+        bake('dragon','WhiteDragon',create_dragon,dragon_motion)

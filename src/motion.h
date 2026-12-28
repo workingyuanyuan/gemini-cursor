@@ -9,7 +9,8 @@ constexpr int lookCount=int(Look::Count);
 constexpr const wchar_t* lookNames[lookCount]={L"柔光插畫",L"奶霜公仔",L"星彩動畫",L"平塗貼紙",L"星萌貓",L"大肥魚",
     L"白龍・人形",L"白龍・龍形"};
 constexpr bool isDragon(Look look) { return look==Look::DragonGirl || look==Look::Dragon; }
-constexpr bool isFlat(Look look) { return look==Look::Whale || isDragon(look); }
+constexpr bool isFlat(Look look) { return look==Look::Whale || look==Look::DragonGirl; }
+constexpr bool isQuadruped(Look look) { return look==Look::Cat || look==Look::Dragon; }
 
 // Model/clip order in the artist export and the native renderer.
 enum class Clip : uint8_t {
@@ -38,17 +39,17 @@ inline constexpr ClipInfo clips[clipCount] = {
 constexpr const ClipInfo& info(Clip c) { return clips[static_cast<int>(c)]; }
 
 constexpr bool isStrike(Clip c) { return c==Clip::Left || c==Clip::Right || c==Clip::Both; }
-constexpr bool tracksPress(Look look) { return look==Look::Cat || isFlat(look); }
+constexpr bool tracksPress(Look look) { return isQuadruped(look) || isFlat(look); }
 constexpr bool aimedStrike(Look look,Clip clip) {
-    return tracksPress(look) && isStrike(clip) && (look==Look::Cat || clip!=Clip::Both);
+    return tracksPress(look) && isStrike(clip) && (isQuadruped(look) || clip!=Clip::Both);
 }
 inline constexpr double strikeWindup=.022, strikeImpact=4./60, strikeHold=.10, strikeRelease=.24;
 constexpr const wchar_t* clipName(Clip c,Look look) {
-    if(look==Look::Cat && isStrike(c))
+    if(isQuadruped(look) && isStrike(c))
         return c==Clip::Left ? L"左爪拍" : c==Clip::Right ? L"右爪拍" : L"雙爪撲";
     if(isDragon(look)) {
         switch(c) {
-        case Clip::Left:return look==Look::DragonGirl ? L"星光拍" : L"龍爪拍";
+        case Clip::Left:return L"星光拍";
         case Clip::Right:return L"眨眼重拍";
         case Clip::Both:return L"展翼躍起";
         case Clip::Drag:return L"追星";

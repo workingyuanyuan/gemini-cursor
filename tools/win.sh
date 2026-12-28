@@ -26,7 +26,8 @@ case "$target" in
   test|smoke) ;;
   render|studio|app|showcase|looks)
     bake_if_stale gemini Gemini tools/{character,choreography}.py
-    bake_if_stale cat GeminiCat tools/{cat,choreography}.py ;;
+    bake_if_stale cat GeminiCat tools/{cat,choreography}.py
+    bake_if_stale dragon WhiteDragon tools/{dragon,cat,choreography}.py ;;
   *) echo 'Expected app, test, smoke, render, studio, showcase or looks.' >&2; exit 2 ;;
 esac
 mkdir -p "$stage"/{src,tests,tools,build,art,dist} dist build
@@ -35,7 +36,7 @@ cp tests/*.cpp tests/*.h "$stage/tests/"
 cp tools/compile.cmd tools/*.cpp tools/*.hlsl "$stage/tools/"
 if [[ "$target" == smoke ]]; then cp dist/GeminiCursor.exe "$stage/dist/"; fi
 if [[ "$target" != test && "$target" != smoke ]]; then
-  cp build/{gemini,cat}.bin "$stage/build/"
+  cp build/{gemini,cat,dragon}.bin "$stage/build/"
   cp art/*.ico art/*.wav art/DeepSeek*.png "$stage/art/"
 fi
 (cd "$stage" && /mnt/c/Windows/System32/cmd.exe /d /c tools\\compile.cmd "$target")

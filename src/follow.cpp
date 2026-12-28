@@ -117,7 +117,7 @@ int Follow::Axis::choose(double now, float negativeRoom, float positiveRoom, flo
 }
 
 void Follow::queue(Clip clip, double now, float direction) {
-    if (look_==Look::Cat)
+    if (isQuadruped(look_))
         pendingCount_=0;
     // A burst of taps should end with one cheer, not a backlog of cheers.
     if (isFlat(look_) && clip==Clip::Meow && pendingCount_ && pending_[pendingCount_-1].clip==clip) {
@@ -277,7 +277,7 @@ bool Follow::contactTarget(double now,float& x,float& y,bool incoming) const {
 }
 
 Companion Follow::tick(double now, const Pointer& p, Region bounds, float height, Look look) {
-    const bool cat=look==Look::Cat;
+    const bool quadruped=isQuadruped(look);
     const bool aimed=tracksPress(look);
     if (initialized_ && look_!=look && (int(look_)>=humanLookCount || int(look)>=humanLookCount))
         *this=Follow{};
@@ -320,7 +320,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         height_=height;
         velocity_={};
         horizontal_=vertical_={};
-        if (cat)
+        if (quadruped)
             vertical_.side=-1;
         shake_={};
         if (!first)
@@ -347,9 +347,9 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
             strikes_.pop_front();
         if (pressLeft) strikes_.push_back({Clip::Left,pressPoint,now});
         if (pressRight) strikes_.push_back({Clip::Right,pressPoint,now});
-        if (cat && pressMiddle) strikes_.push_back({Clip::Both,pressPoint,now});
+        if (quadruped && pressMiddle) strikes_.push_back({Clip::Both,pressPoint,now});
     }
-    if (!cat && pressLeft) {
+    if (!quadruped && pressLeft) {
         if (clickRecorded_ && now-lastClickAt_<=doubleClickWindow &&
             std::hypot(pressPoint.x-lastClick_.x, pressPoint.y-lastClick_.y)<=std::max(5.f, .09f*height)) {
             if(!aimed) discardLeft(lastClickAt_);
@@ -364,7 +364,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     }
     if (!aimed && pressRight)
         queue(Clip::Right, now);
-    if (!cat && pressMiddle)
+    if (!quadruped && pressMiddle)
         queue(Clip::Both, now);
     if (p.wheel!=0) {
         const float direction=p.wheel>0 ? 1.f : -1.f;
@@ -428,7 +428,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         companion_.strikeX=strikes_.front().target.x;
         companion_.strikeY=strikes_.front().target.y;
         strikes_.pop_front();
-        if(cat) pendingCount_=0;
+        if(quadruped) pendingCount_=0;
     } else if (active && (pose.clip==Clip::Sleep || pose.clip==Clip::Doze)) {
         enter(Clip::Wake, now);
     } else if (!oneShot(pose.clip) || age>=info(pose.clip).seconds || doubleClick ||
@@ -437,7 +437,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
                 (dragging_ || pendingCount_>0 || (isFlat(look) && gait_!=Clip::Idle)))) {
         const auto end=pending_.begin()+pendingCount_;
         pendingCount_=static_cast<std::size_t>(std::remove_if(pending_.begin(), end,
-            [now, cat](const Gesture& gesture) { return now-gesture.at>(cat ? .35 : 2.65); })-pending_.begin());
+            [now, quadruped](const Gesture& gesture) { return now-gesture.at>(quadruped ? .35 : 2.65); })-pending_.begin());
         if (pendingCount_>0) {
             const Gesture next=pending_[0];
             std::move(pending_.begin()+1, pending_.begin()+pendingCount_, pending_.begin());
@@ -484,10 +484,10 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     const Region range{bounds.left+insetX, bounds.top+insetY,
                        std::max(bounds.left+insetX, bounds.right-insetX),
                        std::max(bounds.top+insetY, bounds.bottom-insetY)};
-    const float offsetX=(cat ? .50f : .62f)*height, offsetY=(cat ? .30f : .62f)*height;
+    const float offsetX=(quadruped ? .50f : .62f)*height, offsetY=(quadruped ? .30f : .62f)*height;
     const float speedX=std::abs(velocity_.x), speedY=std::abs(velocity_.y);
     const int preferX=anchor<1.f && speedX>.85f*height && speedX>=.68f*speedY ? (velocity_.x>0 ? -1 : 1) : 0;
-    const int preferY=cat ? -1 :
+    const int preferY=quadruped ? -1 :
         (speedY>1.20f*height && speedY>=.90f*speedX ? (velocity_.y>0 ? -1 : 1) : 0);
     // Don't cross the pointer on every reversal. The resulting short detour would
     // make a 2D character turn twice. Still switch sides when running out of room.
@@ -525,7 +525,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     const float turn=snap ? 1.f : easing(elapsed, .11f);
     pose.gazeX+=(gx-pose.gazeX)*turn;
     pose.gazeY+=(gy-pose.gazeY)*turn;
-    if (cat) {
+    if (quadruped) {
         // The right paw swings across the chest in the rig. Turn back toward
         // the viewer for contact when approaching from the other direction,
         // keeping the leading paw outside the torso's flat silhouette.

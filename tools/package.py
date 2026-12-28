@@ -31,8 +31,13 @@ def check_model(program,native_path,model_paths):
     if native_path.stem=='gemini':
         check(joints==49,'Wrong Gemini rig version')
     else:
-        cat_joints={'Tail.4':'Tail.3','Tail.5':'Tail.4','Pad.R':'Hand.R','Pad.L':'Hand.L'}
-        check(all(parents.get(bone)==parent for bone,parent in cat_joints.items()),'Wrong cat rig version')
+        rig_joints={'Tail.4':'Tail.3','Tail.5':'Tail.4','Pad.R':'Hand.R','Pad.L':'Hand.L'}
+        if native_path.stem=='dragon':
+            for side in ('.L','.R'):
+                rig_joints['Wing'+side]='Chest'
+                rig_joints['WingTip'+side]='Wing'+side
+        check(all(parents.get(bone)==parent for bone,parent in rig_joints.items()),
+              f'Wrong {native_path.stem} rig version')
 
     base=None
     for path in model_paths:
@@ -75,20 +80,25 @@ def assemble():
     glbs=[ROOT/'models/Gemini.glb']+[
         DIST/f'looks/{i:02}-Gemini-{name}.glb' for i,(name,_) in enumerate(LOOKS,1)]
     cat=ROOT/'models/GeminiCat.glb'
+    dragon=ROOT/'models/WhiteDragon.glb'
     vertices,indices,motions=check_model(program,ROOT/'build/gemini.bin',glbs)
     cat_vertices,cat_indices,cat_motions=check_model(program,ROOT/'build/cat.bin',[cat])
+    dragon_vertices,dragon_indices,dragon_motions=check_model(program,ROOT/'build/dragon.bin',[dragon])
     check(cat_motions==motions,'Cat clips must match Gemini in name and order')
+    check(dragon_motions==motions,'Dragon clips must match Gemini in name and order')
     payload=[(exe,exe.name),(DIST/'Gemini-cursor.mp4','Gemini-cursor.mp4'),
              (ROOT/'docs/GeminiCat.mp4','GeminiCat.mp4'),
              (ROOT/'docs/DeepSeek.mp4','DeepSeek.mp4'),
              (DIST/'Gemini-looks.png','Gemini-looks.png'),
              (ROOT/'art/Gemini-turnaround.png','Art/Gemini-turnaround.png'),
              (ROOT/'docs/Studio.png','Art/Studio.png'),(ROOT/'docs/Skeleton.png','Art/Skeleton.png'),
+             (ROOT/'docs/WhiteDragon.png','Art/WhiteDragon.png'),
              (ROOT/'models/Gemini.blend','Models/Gemini.blend'),
-             (cat.with_suffix('.blend'),'Models/GeminiCat.blend')]
+             (cat.with_suffix('.blend'),'Models/GeminiCat.blend'),
+             (dragon.with_suffix('.blend'),'Models/WhiteDragon.blend')]
     dragons=[ROOT/'art'/name for name in ('WhiteDragon-2D-chibi.png','WhiteDragon-chibi.png')]
     payload.extend((path,'Art/'+path.name) for path in whale+dragons)
-    payload.extend((path,'Models/'+path.name) for path in [*glbs,cat])
+    payload.extend((path,'Models/'+path.name) for path in [*glbs,cat,dragon])
     guide=(ROOT/'docs/Guide.txt').read_text(encoding='utf-8').replace('\n','\r\n').encode('utf-8-sig')
     temp=ARCHIVE.with_suffix('.part')
     with ZipFile(temp,'w',compression=ZIP_DEFLATED,compresslevel=6) as package:
@@ -102,7 +112,8 @@ def assemble():
         check(package.read('GeminiCursor/'+exe.name)==program,'Mismatched executable')
         print(f'{len(package.namelist())} files, '
               f'Gemini {vertices:,} vertices / {indices//3:,} triangles, '
-              f'cat {cat_vertices:,} vertices / {cat_indices//3:,} triangles')
+              f'cat {cat_vertices:,} vertices / {cat_indices//3:,} triangles, '
+              f'dragon {dragon_vertices:,} vertices / {dragon_indices//3:,} triangles')
     temp.replace(ARCHIVE)
     for path in (exe,ARCHIVE):
         print(f'{sha256(path.read_bytes()).hexdigest()}  {path.name}')

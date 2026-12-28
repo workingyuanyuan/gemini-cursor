@@ -17,3 +17,4 @@
 #define ID_PIGMENT_CAT 117
 #define ID_FINISH_CAT 118
 #define ID_FINISH_WHALE 119
+#define ID_DRAGON 120

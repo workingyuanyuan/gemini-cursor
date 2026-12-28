@@ -66,7 +66,7 @@ struct Film {
         return b;
     }
     void styleStudy(Canvas& g,float t) {
-        scene(g,L"角色風格");
+        scene(g,L"角色與形態");
         Pose p=action(Clip::Idle,t/4+.105f);
         float yaw=-9+34*std::sin(t*.82f);
         auto next=[&](float start,Clip clip,float phase) {
@@ -88,8 +88,8 @@ struct Film {
             const Look look=Look(k);
             const bool cat=look==Look::Cat,whale=look==Look::Whale;
             Pose pose=p;
-            const float angle=isFlat(look)?0.f:cat?-39+6*std::sin(t*.82f):yaw;
-            if(cat && isStrike(pose.clip)) pose.blend=ease(t,slashAt,slashAt+.04f);
+            const float angle=isFlat(look)?0.f:isQuadruped(look)?(cat?-39.f:-28.f)+6*std::sin(t*.82f):yaw;
+            if(isQuadruped(look) && isStrike(pose.clip)) pose.blend=ease(t,slashAt,slashAt+.04f);
 
             const float x=margin+(k%columns)*(cardWidth+gap);
             const float y=125+(k/columns)*(cardHeight+gap);

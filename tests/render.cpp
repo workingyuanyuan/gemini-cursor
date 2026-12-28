@@ -2,6 +2,7 @@
 #include "follow.h"
 #include <objbase.h>
 #include "export.h"
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -30,8 +31,8 @@ int changedPixels(const std::vector<uint8_t>& before,const uint8_t* after) {
 
 // Feed the actual follower into the desktop camera. Test projected pads against
 // a latched press after a flick and include the final integer window rounding.
-int contactAudit(Renderer& r) {
-    r.setLook(Look::Cat);
+int quadrupedContactAudit(Renderer& r,Look look) {
+    r.setLook(look);
     int frames=0;
     float worst=0;
     for(int dpi:{96,144,192}) for(int size:{80,104,128,160,200}) {
@@ -41,7 +42,7 @@ int contactAudit(Renderer& r) {
             constexpr Region bounds{-2560,-1440,0,0};
             Pointer p{-1371,-650};
             p.rawButtons=true;
-            follow.tick(0,p,bounds,float(h),Look::Cat);
+            follow.tick(0,p,bounds,float(h),look);
             // The cursor can already be moving when a queued down edge arrives.
             p.hasPressPoint=true;
             p.pressX=p.x;
@@ -51,11 +52,12 @@ int contactAudit(Renderer& r) {
             p.pressLeft=clip==Clip::Left;
             p.pressRight=clip==Clip::Right;
             p.pressMiddle=clip==Clip::Both;
-            auto first=follow.tick(.1,p,bounds,float(h),Look::Cat);
+            auto first=follow.tick(.1,p,bounds,float(h),look);
             if(!first.entered || first.pose.clip!=clip) return 4;
             p={-1190,-570};
             for(double t:{.067,.083,.099}) {
-                auto pet=follow.tick(.1+t,p,bounds,float(h),Look::Cat);
+                auto pet=follow.tick(.1+t,p,bounds,float(h),look);
+                if(pet.pose.clip!=clip || pet.strikeWeight<.99f) return 4;
                 const auto* image=r.draw(pet.pose,{side,side,float(h),0,.055f,true,true});
                 if(!image) return 3;
                 placeStrike(pet,r.joints(),float(side),1.f,bounds);
@@ -65,12 +67,12 @@ int contactAudit(Renderer& r) {
                     if((j.name=="Pad.L" && clip!=Clip::Left) ||
                        (j.name=="Pad.R" && clip!=Clip::Right)) {
                         x+=j.x; y+=j.y; ++pads;
+                        if(!(j.x>=0 && j.x<side && j.y>=0 && j.y<side)) return 5;
                         const int u=int(j.x),v=int(j.y);
-                        if(u<0 || u>=side || v<0 || v>=side) return 5;
                         auto pixel=image+4*(v*side+u);
-                        if(pixel[3]<240 || !nearColor(pixel,0x33,0x39,0x92,15)) {
-                            fprintf(stderr,"Paw at (%d,%d) in %d px clip %d has RGBA %u,%u,%u,%u\n",
-                                    u,v,h,int(clip),unsigned(pixel[2]),unsigned(pixel[1]),
+                        if(pixel[3]<240 || (look==Look::Cat && !nearColor(pixel,0x33,0x39,0x92,15))) {
+                            fprintf(stderr,"Look %d paw at (%d,%d) in %d px clip %d has RGBA %u,%u,%u,%u\n",
+                                    int(look),u,v,h,int(clip),unsigned(pixel[2]),unsigned(pixel[1]),
                                     unsigned(pixel[0]),unsigned(pixel[3]));
                             return 6;
                         }
@@ -84,7 +86,7 @@ int contactAudit(Renderer& r) {
             }
         }
     }
-    printf("%d strike frames, max contact error %.3f px\n",frames,worst);
+    printf("%d strike frames for look %d, max contact error %.3f px\n",frames,int(look),worst);
     return worst>1.f;
 }
 
@@ -167,8 +169,10 @@ int flatContactAudit(Renderer& r,Look look) {
 }
 
 int allContactAudits(Renderer& r) {
-    bool failed=contactAudit(r)!=0;
-    for(Look look:{Look::Whale,Look::DragonGirl,Look::Dragon})
+    bool failed=false;
+    for(Look look:{Look::Cat,Look::Dragon})
+        failed|=quadrupedContactAudit(r,look)!=0;
+    for(Look look:{Look::Whale,Look::DragonGirl})
         failed|=flatContactAudit(r,look)!=0;
     return failed;
 }
@@ -425,131 +429,210 @@ int whaleAudit(Renderer& r) {
            edge || invalid || motion<32 || gaze<32 || staleJoints || !restored;
 }
 
-int dragonAudit(Renderer& r) {
-    static_assert(int(Look::DragonGirl)==6 && int(Look::Dragon)==7);
+int dragonGirlAudit(Renderer& r) {
+    constexpr auto look=Look::DragonGirl;
     constexpr int size=128,side=2*((17*size+19)/20),bytes=side*side*4;
     const Shot shot{side,side,float(size),0,.055f,false,false};
     auto draw=[&](const Pose& pose) { return r.draw(pose,shot,Renderer::DesktopSlot); };
     Pose idle;
     idle.facing=Facing::Front;
-    r.setLook(Look::Cat);
+    r.setLook(look);
     const auto* px=draw(idle);
     if(!px) return 3;
-    const auto catJoints=r.joints().size();
-    const std::vector<uint8_t> cat(px,px+bytes);
-    r.setLook(Look::Whale);
-    px=draw(idle);
-    if(!px) return 3;
-    const std::vector<uint8_t> whale(px,px+bytes);
-
+    const std::vector<uint8_t> resting(px,px+bytes);
     bool failed=false;
-    std::vector<uint8_t> dragonGirl;
-    for(Look look:{Look::DragonGirl,Look::Dragon}) {
-        r.setLook(look);
-        px=draw(idle);
-        if(!px) return 3;
-        const std::vector<uint8_t> resting(px,px+bytes);
-        if(look==Look::DragonGirl) dragonGirl=resting;
-        else failed|=changedPixels(dragonGirl,px)<size*size/12;
+    int opaque=0,white=0,lavender=0,plum=0;
+    for(int i=0;i<bytes;i+=4) {
+        const int b=px[i],g=px[i+1],red=px[i+2];
+        if(px[i+3]<240) continue;
+        ++opaque;
+        if(std::min({b,g,red})>=224) ++white;
+        if(b>=g+15 && g>=125) ++lavender;
+        if(b>=g+12 && g<125) ++plum;
+    }
+    failed|=opaque<size*size/10 || white<opaque/6 || lavender<16 || plum<16 || !r.joints().empty();
 
-        int opaque=0,white=0,lavender=0,plum=0;
-        for(int i=0;i<bytes;i+=4) {
-            const int b=px[i],g=px[i+1],red=px[i+2];
-            if(px[i+3]<240) continue;
-            ++opaque;
-            if(std::min({b,g,red})>=224) ++white;
-            if(b>=g+15 && g>=125) ++lavender;
-            if(b>=g+12 && g<125) ++plum;
-        }
-        failed|=opaque<size*size/10 || white<opaque/6 || lavender<16 || plum<16 || !r.joints().empty();
+    // Compare opposite wing beats with identical body bob. Restrict the
+    // sample to the outer wing so a nod or blink cannot satisfy this test.
+    Pose animated=idle;
+    animated.phase=.125f;
+    px=draw(animated);
+    if(!px) return 3;
+    const std::vector<uint8_t> raised(px,px+bytes);
+    animated.phase=.375f;
+    px=draw(animated);
+    if(!px) return 3;
+    int wingMotion=0,tailMotion=0;
+    for(int y=side/2+size/12;y<side/2+size/3;++y) for(int x=0;x<side/2-size/3;++x) {
+        const int i=4*(y*side+x)+3;
+        if(std::abs(int(raised[i])-px[i])>=128) ++wingMotion;
+    }
+    animated.phase=.75f;
+    px=draw(animated);
+    if(!px) return 3;
+    for(int y=side/2+size/3;y<side;++y) for(int x=side/2+size/4;x<side;++x) {
+        const int i=4*(y*side+x)+3;
+        if(std::abs(int(resting[i])-px[i])>=128) ++tailMotion;
+    }
+    failed|=wingMotion<12 || tailMotion<8;
 
-        // Compare opposite wing beats with identical body bob. Restrict the
-        // sample to the outer wing so a nod or blink cannot satisfy this test.
-        Pose animated=idle;
-        animated.phase=.125f;
-        px=draw(animated);
-        if(!px) return 3;
-        const std::vector<uint8_t> raised(px,px+bytes);
-        animated.phase=.375f;
-        px=draw(animated);
-        if(!px) return 3;
-        int wingMotion=0,tailMotion=0;
-        for(int y=side/2+size/12;y<side/2+size/3;++y) for(int x=0;x<side/2-size/3;++x) {
-            const int i=4*(y*side+x)+3;
-            if(std::abs(int(raised[i])-px[i])>=128) ++wingMotion;
-        }
-        animated.phase=.75f;
-        px=draw(animated);
-        if(!px) return 3;
-        for(int y=side/2+size/3;y<side;++y) for(int x=side/2+size/4;x<side;++x) {
-            const int i=4*(y*side+x)+3;
-            if(std::abs(int(resting[i])-px[i])>=128) ++tailMotion;
-        }
-        failed|=wingMotion<12 || tailMotion<8;
+    Pose gaze=idle;
+    gaze.gazeX=-1;
+    px=draw(gaze);
+    if(!px) return 3;
+    const std::vector<uint8_t> lookingLeft(px,px+bytes);
+    gaze.gazeX=1;
+    px=draw(gaze);
+    if(!px) return 3;
+    const int gazeMotion=changedPixels(lookingLeft,px);
+    failed|=gazeMotion<12;
 
-        Pose gaze=idle;
-        gaze.gazeX=-1;
-        px=draw(gaze);
+    for(Clip clip:{Clip::Walk,Clip::Run}) {
+        Pose gait;
+        gait.clip=clip;
+        gait.phase=.26f;
+        gait.facing=Facing::Left;
+        px=draw(gait);
         if(!px) return 3;
-        const std::vector<uint8_t> lookingLeft(px,px+bytes);
-        gaze.gazeX=1;
-        px=draw(gaze);
+        const std::vector<uint8_t> left(px,px+bytes);
+        gait.facing=Facing::Right;
+        px=draw(gait);
         if(!px) return 3;
-        const int gazeMotion=changedPixels(lookingLeft,px);
-        failed|=gazeMotion<12;
-
-        for(Clip clip:{Clip::Walk,Clip::Run}) {
-            Pose gait;
-            gait.clip=clip;
-            gait.phase=.26f;
-            gait.facing=Facing::Left;
+        const int turn=changedPixels(left,px);
+        const std::vector<uint8_t> right(px,px+bytes);
+        gait.phase=.73f;
+        px=draw(gait);
+        if(!px) return 3;
+        const int steps=changedPixels(right,px);
+        // The inner ears are also pink. Measure only the central face
+        // and verify the same region actually contains blush from the front.
+        for(auto facing:{Facing::Front,Facing::Back}) {
+            gait.facing=facing;
             px=draw(gait);
             if(!px) return 3;
-            const std::vector<uint8_t> left(px,px+bytes);
-            gait.facing=Facing::Right;
-            px=draw(gait);
-            if(!px) return 3;
-            const int turn=changedPixels(left,px);
-            const std::vector<uint8_t> right(px,px+bytes);
-            gait.phase=.73f;
-            px=draw(gait);
-            if(!px) return 3;
-            const int steps=changedPixels(right,px);
-            // The inner ears are also pink. Measure only the central face
-            // and verify the same region actually contains blush from the front.
-            for(auto facing:{Facing::Front,Facing::Back}) {
-                gait.facing=facing;
-                px=draw(gait);
-                if(!px) return 3;
-                int blush=0;
-                for(int y=side/2-size/6;y<side/2+size/6;++y)
-                    for(int x=side/2-size/5;x<side/2+size/5;++x)
-                        if(nearColor(px+4*(y*side+x),255,186,185,12)) ++blush;
-                if((blush>3)!=(facing==Facing::Front)) {
-                    fprintf(stderr,"Look %d clip %d facing %d: %d cheek pixels\n",
-                            int(look),int(clip),int(facing),blush);
-                    failed=true;
-                }
-            }
-            if(turn<size || steps<size) {
-                fprintf(stderr,"Look %d clip %d: %d pixels changed on turning, %d on stepping\n",
-                        int(look),int(clip),turn,steps);
+            int blush=0;
+            for(int y=side/2-size/6;y<side/2+size/6;++y)
+                for(int x=side/2-size/5;x<side/2+size/5;++x)
+                    if(nearColor(px+4*(y*side+x),255,186,185,12)) ++blush;
+            if((blush>3)!=(facing==Facing::Front)) {
+                fprintf(stderr,"Look %d clip %d facing %d: %d cheek pixels\n",
+                        int(look),int(clip),int(facing),blush);
                 failed=true;
             }
         }
-        printf("%d px dragon look %d: %d opaque, %d white, %d lavender, %d plum, "
-               "%d wing, %d tail and %d gaze pixels changed\n",size,int(look),opaque,white,lavender,plum,
-               wingMotion,tailMotion,gazeMotion);
+        if(turn<size || steps<size) {
+            fprintf(stderr,"Look %d clip %d: %d pixels changed on turning, %d on stepping\n",
+                    int(look),int(clip),turn,steps);
+            failed=true;
+        }
     }
+    printf("%d px dragon look %d: %d opaque, %d white, %d lavender, %d plum, "
+           "%d wing, %d tail and %d gaze pixels changed\n",size,int(look),opaque,white,lavender,plum,
+           wingMotion,tailMotion,gazeMotion);
+    return failed;
+}
 
-    r.setLook(Look::Whale);
+int dragonAudit(Renderer& r) {
+    static_assert(int(Look::DragonGirl)==6 && int(Look::Dragon)==7);
+    constexpr int size=128,side=2*((17*size+19)/20),bytes=side*side*4;
+    constexpr float degree=.01745329252f;
+    const Shot shot{side,side,float(size),-28*degree,.055f,false,false};
+    auto draw=[&](const Pose& pose) { return r.draw(pose,shot,Renderer::DesktopSlot); };
+    Pose idle;
+    r.setLook(Look::Cat);
+    const auto* px=draw(idle);
+    if(!px) return 3;
+    const auto catJoints=r.joints();
+    const std::vector<uint8_t> cat(px,px+bytes);
+
+    r.setLook(Look::Dragon);
     px=draw(idle);
     if(!px) return 3;
-    failed|=!r.joints().empty() || !std::equal(whale.begin(),whale.end(),px);
+    const auto resting=r.joints();
+    const auto jointIndex=[&](const char* name) {
+        const auto joint=std::find_if(resting.begin(),resting.end(),[&](const JointPoint& point) {
+            return point.name==name;
+        });
+        return joint==resting.end() ? -1 : int(joint-resting.begin());
+    };
+    if(catJoints.empty() || resting.size()!=catJoints.size()+4) {
+        fprintf(stderr,"Unexpected dragon rig size (%zu dragon joints, %zu cat joints)\n",
+                resting.size(),catJoints.size());
+        return 5;
+    }
+    for(const auto& joint:catJoints) {
+        if(jointIndex(joint.name.c_str())<0) {
+            fprintf(stderr,"Dragon rig is missing %s\n",joint.name.c_str());
+            return 5;
+        }
+    }
+    const int chest=jointIndex("Chest"),leftWing=jointIndex("Wing.L"),rightWing=jointIndex("Wing.R");
+    const int leftTip=jointIndex("WingTip.L"),rightTip=jointIndex("WingTip.R");
+    if(chest<0 || leftWing<0 || rightWing<0 || leftTip<0 || rightTip<0 ||
+       resting[leftWing].parent!=chest || resting[rightWing].parent!=chest ||
+       resting[leftTip].parent!=leftWing || resting[rightTip].parent!=rightWing) {
+        fprintf(stderr,"Dragon rig is missing the wing chains from the chest\n");
+        return 5;
+    }
+
+    const int leftEye=jointIndex("Eye.L"),rightEye=jointIndex("Eye.R");
+    const int tail=jointIndex("Tail"),tailTip=jointIndex("Tail.5");
+    if(leftEye<0 || rightEye<0 || tail<0 || tailTip<0) return 5;
+    const std::vector<uint8_t> dragon(px,px+bytes);
+    int opaque=0,white=0,lavender=0,purpleEyes=0;
+    const auto& left=resting[leftEye];
+    const auto& right=resting[rightEye];
+    for(int y=0;y<side;++y) for(int x=0;x<side;++x,px+=4) {
+        const int b=px[0],g=px[1],red=px[2];
+        if(px[3]<240) continue;
+        ++opaque;
+        if(std::min({b,g,red})>=224) ++white;
+        if(b>=g+15 && g>=135 && red>=g) ++lavender;
+        if(b>=g+20 && red>=g+10 && g<145 &&
+           (std::hypot(x-left.x,y-left.y)<size/9.f ||
+            std::hypot(x-right.x,y-right.y)<size/9.f)) ++purpleEyes;
+    }
+    bool failed=opaque<size*size/10 || white<opaque/5 || lavender<16 || purpleEyes<8;
+
+    // Measure each appendage relative to its own base so a body bob alone cannot pass.
+    const int tip[]={leftTip,rightTip,tailTip};
+    const int base[]={leftWing,rightWing,tail};
+    std::array<float,3> motion{};
+    for(int frame=1;frame<8;++frame) {
+        Pose flap=idle;
+        flap.phase=frame/8.f;
+        if(!draw(flap)) return 3;
+        const auto& joints=r.joints();
+        if(joints.size()!=resting.size()) return 5;
+        for(size_t i=0;i<motion.size();++i) {
+            const auto& a=joints[tip[i]];
+            const auto& b=joints[base[i]];
+            const auto& firstA=resting[tip[i]];
+            const auto& firstB=resting[base[i]];
+            const float dx=(a.x-b.x)-(firstA.x-firstB.x);
+            const float dy=(a.y-b.y)-(firstA.y-firstB.y);
+            motion[i]=std::max(motion[i],std::hypot(dx,dy));
+        }
+    }
+    failed|=motion[0]<2 || motion[1]<2 || motion[2]<2;
+
+    r.setLook(Look::DragonGirl);
+    failed|=!r.joints().empty();
+    px=draw(idle);
+    if(!px) return 3;
+    failed|=!r.joints().empty() || changedPixels(dragon,px)<size*size/12;
+    r.setLook(Look::Dragon);
+    px=draw(idle);
+    if(!px) return 3;
+    failed|=r.joints().size()!=resting.size() || !std::equal(dragon.begin(),dragon.end(),px);
     r.setLook(Look::Cat);
     px=draw(idle);
     if(!px) return 3;
-    failed|=!catJoints || r.joints().size()!=catJoints || !std::equal(cat.begin(),cat.end(),px);
+    failed|=r.joints().size()!=catJoints.size() || !std::equal(cat.begin(),cat.end(),px);
+
+    printf("%d px dragon: %d opaque, %d white, %d lavender, %d purple eye pixels, "
+           "wing tips moved %.1f and %.1f px, tail moved %.1f px\n",
+           size,opaque,white,lavender,purpleEyes,motion[0],motion[1],motion[2]);
     return failed;
 }
 
@@ -567,12 +650,13 @@ int audit(Renderer& r,int stride) {
             r.setLook(look);
             const bool flat=isFlat(look);
             const bool travel=flat && (Clip(i)==Clip::Walk || Clip(i)==Clip::Run);
-            const int views=travel?6:flat?3:look==Look::Cat?10:9;
+            const bool quadruped=isQuadruped(look);
+            const int views=travel?6:flat?3:quadruped?10:9;
             for(int k=0;k<n;k+=stride) {
                 Pose pose;pose.clip=Clip(i);pose.phase=float(k)/n;
                 pose.sunny=sunny;
                 for(int q=0;q<views;++q) {
-                    if(q && !travel && k%(stride*6)!=0 && !(look==Look::Cat && isStrike(pose.clip))) break;
+                    if(q && !travel && k%(stride*6)!=0 && !(quadruped && isStrike(pose.clip))) break;
                     if(travel) pose.facing=Facing(q);
                     if(flat && q) {
                         pose.gazeX=pose.lean=pose.direction=q==1?-1.f:1.f;
@@ -602,8 +686,9 @@ int audit(Renderer& r,int stride) {
         fflush(stdout);
     }
     printf("%d frames, %d clipped, %d empty, %d non-premultiplied pixels\n",total,clipped,empty,invalid);
-    const int appearance=catAppearanceAudit(r),contact=allContactAudits(r),whale=whaleAudit(r),dragon=dragonAudit(r);
-    return clipped||empty||invalid||appearance||contact||whale||dragon;
+    const int appearance=catAppearanceAudit(r),contact=allContactAudits(r),whale=whaleAudit(r);
+    const int dragonGirl=dragonGirlAudit(r),dragon=dragonAudit(r);
+    return clipped||empty||invalid||appearance||contact||whale||dragonGirl||dragon;
 }
 
 int wmain(int argc,wchar_t** argv) {

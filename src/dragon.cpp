@@ -38,13 +38,13 @@ struct Action {
     Point left{},right{};
 };
 
-Action motion(const Pose& pose,bool girl,Clip clip,float t,int strikeSide) {
+Action motion(const Pose& pose,Clip clip,float t,int strikeSide) {
     const float w=t*tau, s=sinf(w), c=cosf(w);
     const float effort=pulse(t,0,.28f,.62f,1);
     const float follow=pose.gazeX<0?-1.f:1.f;
     Action a;
-    a.left=girl?Point{414,827}:Point{300,865};
-    a.right=girl?Point{750,1042}:Point{470,1185};
+    a.left=Point{414,827};
+    a.right=Point{750,1042};
     a.bob=8*s;
     a.flap=6*sinf(w*2);
     a.wag=6*s;
@@ -70,7 +70,7 @@ Action motion(const Pose& pose,bool girl,Clip clip,float t,int strikeSide) {
         a.wag=9*c*power;
         a.flap=15*power*cosf(2*w);
         a.left={372-60*a.stride,1020+95*a.stride};
-        a.right={girl?785-60*a.stride:595-60*a.stride,1020-95*a.stride};
+        a.right={785-60*a.stride,1020-95*a.stride};
         break;
     }
     case Clip::Sit: case Clip::Doze: case Clip::Sleep: case Clip::Wake: {
@@ -87,8 +87,8 @@ Action motion(const Pose& pose,bool girl,Clip clip,float t,int strikeSide) {
         a.wag=down*(-9+3*breath);
         a.curl=3*breath;
         a.bob=10*breath;
-        a.left=mix(a.left,{girl?465.f:408.f,girl?997.f:1075.f},down);
-        a.right=mix(a.right,{girl?695.f:575.f,girl?997.f:1075.f},down);
+        a.left=mix(a.left,{465.f,997.f},down);
+        a.right=mix(a.right,{695.f,997.f},down);
         if(wake) {
             a.jump=-60*effort;
             a.left=mix(a.left,{259,671},effort);
@@ -112,7 +112,7 @@ Action motion(const Pose& pose,bool girl,Clip clip,float t,int strikeSide) {
         a.flap=18*(hit-recoil);
         a.faceX=mix(a.faceX,float(side),hit);
         Point& hand=side<0?a.left:a.right;
-        hand=mix(hand,{(girl?584.f:500.f)+side*(heavy?485.f:460.f),948},hit);
+        hand=mix(hand,{584.f+side*(heavy?485.f:460.f),948},hit);
         break;
     }
     case Clip::Both: case Clip::Meow: {
@@ -121,7 +121,7 @@ Action motion(const Pose& pose,bool girl,Clip clip,float t,int strikeSide) {
         a.flap=(22+10*cheer)*effort;
         a.wag=-9*effort;
         a.left=mix(a.left,{242,704-70*cheer},effort);
-        a.right=mix(a.right,{girl?930.f:809.f,704-70*cheer},effort);
+        a.right=mix(a.right,{930.f,704-70*cheer},effort);
         a.happy=effort;
         a.blink=clip==Clip::Meow?effort:0;
         break;
@@ -130,7 +130,7 @@ Action motion(const Pose& pose,bool girl,Clip clip,float t,int strikeSide) {
         a.jump=-35-24*s;
         a.flap=18*c;
         a.nod=follow*4;
-        (follow<0?a.left:a.right)={(girl?590.f:500.f)+follow*376,801+55*s};
+        (follow<0?a.left:a.right)={590.f+follow*376,801+55*s};
         break;
     case Clip::Wait:
         a.nod=follow*(6-3*c);
@@ -160,10 +160,10 @@ Action motion(const Pose& pose,bool girl,Clip clip,float t,int strikeSide) {
     return a;
 }
 
-Action sample(const Pose& p,bool girl) {
-    auto b=motion(p,girl,p.clip,p.phase,p.strikeSide);
+Action sample(const Pose& p) {
+    auto b=motion(p,p.clip,p.phase,p.strikeSide);
     if(p.blend>=1) return b;
-    auto a=motion(p,girl,p.previous,p.previousPhase,p.previousStrikeSide);
+    auto a=motion(p,p.previous,p.previousPhase,p.previousStrikeSide);
     // A completed turn is upright. Do not unwind it when a new clip starts.
     if(fabsf(a.roll)>180) a.roll-=copysignf(360,a.roll);
     if(a.spin>.5f) a.spin-=1;
@@ -178,7 +178,7 @@ Action sample(const Pose& p,bool girl) {
 }
 } // namespace
 
-struct Dragon::Art {
+struct DragonGirl::Art {
     ID2D1Factory* factory;
     ID2D1DeviceContext* dc;
     ID2D1StrokeStyle* round;
@@ -190,21 +190,21 @@ struct Dragon::Art {
                                        0x9862bf,0xc993e4,0x75478f,0xffcb59};
         for(int i=0;i<Count;++i)
             if(FAILED(dc->CreateSolidColorBrush(D::ColorF(rgb[i]),&brushes[i])))
-                throw std::runtime_error("Dragon brush");
+                throw std::runtime_error("DragonGirl brush");
     }
 
     Geometry path(std::initializer_list<Segment> points,bool close=true) {
         Geometry result;
         ComPtr<ID2D1GeometrySink> sink;
         if(FAILED(factory->CreatePathGeometry(&result)) || FAILED(result->Open(&sink)))
-            throw std::runtime_error("Dragon geometry");
+            throw std::runtime_error("DragonGirl geometry");
         sink->BeginFigure(points.begin()->end,close?D2D1_FIGURE_BEGIN_FILLED:D2D1_FIGURE_BEGIN_HOLLOW);
         for(auto it=points.begin()+1;it!=points.end();++it) {
             if(it->curve) sink->AddBezier({it->a,it->b,it->end});
             else sink->AddLine(it->end);
         }
         sink->EndFigure(close?D2D1_FIGURE_END_CLOSED:D2D1_FIGURE_END_OPEN);
-        if(FAILED(sink->Close())) throw std::runtime_error("Dragon path");
+        if(FAILED(sink->Close())) throw std::runtime_error("DragonGirl path");
         return result;
     }
     void stroke(const Geometry& g,float width=17,Color color=Ink) {
@@ -277,7 +277,7 @@ struct Dragon::Art {
         }
     }
 
-    void head(const Matrix& frame,const Action& a,bool girl,bool back) {
+    void head(const Matrix& frame,const Action& a,bool back) {
         auto h=turn(a.nod,590,754)*frame;
         for(int i:{-1,1}) {
             auto mirror=i<0?h:scale(-1,1,622,0)*h;
@@ -288,12 +288,12 @@ struct Dragon::Art {
             stroke(horn,20);
             stroke(hornRidge,10,Plum);
             dc->SetTransform(i<0?h:scale(-1,1,600,0)*h);
-            shape(ear,girl?Skin:White,20);
+            shape(ear,Skin,20);
             shape(earPink,Pink,0);
             shape(locks,White,16);
         }
         dc->SetTransform(h);
-        oval(590,579,335,264,back || !girl?White:Skin,18);
+        oval(590,579,335,264,back?White:Skin,18);
         if(!back) {
             for(int i:{-1,1}) {
                 dc->SetTransform(h);
@@ -316,10 +316,6 @@ struct Dragon::Art {
                 }
             }
             dc->SetTransform(h);
-            if(!girl) {
-                oval(577,693,6,7,Ink);
-                oval(603,693,6,7,Ink);
-            }
             if(a.happy>.08f) oval(590,731,32,4+25*a.happy,Pink,10);
             else line({570,728},{610,728},10);
         }
@@ -347,7 +343,6 @@ struct Dragon::Art {
                              {1304,934,1197,1292,706,1205}});
     Geometry spines=path({{872,1066},{893,1028,917,950,969,1031},{980,933,1008,935,1059,985},
                            {1028,1094,957,1094,872,1066}});
-    Geometry scaleMark=path({{0,-23},{15,0},{0,23},{-15,0}});
     Geometry hair=path({{287,648},{336,887,139,1017,337,1082},{332,1056,337,1042,345,1030},
                         {422,1134,784,1118,865,1006},{880,1047},
                         {1022,920,875,848,933,603}});
@@ -363,107 +358,73 @@ struct Dragon::Art {
     Geometry cloak=path({{-30,-1},{-37,-48,-19,-55,6,-57},{95,-80},
                           {114,-48,114,49,95,80},{6,57},{-19,55,-37,47,-30,-1}});
     Geometry trim=path({{77,-72},{91,-43,91,43,77,72},{95,80},{114,49,114,-48,95,-80}});
-    Geometry torso=path({{415,767},{384,907,382,933,313,1057},
-                          {246,1188,350,1244,463,1232},{563,1248,674,1242,739,1165},
-                          {822,1068,703,977,568,772}});
     Geometry foot=path({{-61,-11},{-14,-72,78,-49,75,9},{68,51,-76,41,-75,12},{-74,6,-69,-2,-61,-11}});
     Geometry star=path({{0,-50},{10,-13},{42,0},{10,13},{0,50},{-10,13},{-42,0},{-10,-13}});
     Geometry zed=path({{-20,-19},{18,-19},{-18,19},{22,19}},false);
 
-    void wings(const Matrix& body,const Action& a,bool girl) {
+    void wings(const Matrix& body,const Action& a) {
         for(int side:{-1,1}) {
-            const float x=girl?(side<0?410.f:770.f):(side<0?422.f:612.f);
-            float span=girl?(side<0?1.f:.87f):1.f;
+            const float x=side<0?410.f:770.f;
+            float span=side<0?1.f:.87f;
             auto m=Matrix::Scale(-side*span,1.f)*turn(-side*a.flap,0,0)*move(x,813)*body;
             dc->SetTransform(m);
             shape(wing,White,0);
-            shape(membrane,girl?Wing:Shade,0);
-            stroke(wing,girl?19.f:15.f);
+            shape(membrane,Wing,0);
+            stroke(wing,19.f);
         }
     }
 
-    void lowerBody(const Matrix& base,const Matrix& body,const Action& a,bool girl) {
-        dc->SetTransform(turn(a.wag,760,1120)*move(girl?0.f:-159.f,0)*base);
+    void lowerBody(const Matrix& base,const Matrix& body,const Action& a) {
+        dc->SetTransform(turn(a.wag,760,1120)*base);
         shape(spines,White,14);
         shape(tail,White,0);
-        if(girl) shape(tailShade,Shade,0);
-        stroke(tail,girl?19.f:15.f);
-        if(!girl) {
-            for(int i:{0,1}) {
-                dc->SetTransform(move(1062.f+47*i,1120.f-57*i)*turn(a.wag,760,1120)*move(-159,0)*base);
-                shape(scaleMark,White,8);
-            }
-        }
-        if(girl) {
-            dc->SetTransform(body);
-            shape(hair,White,17);
-        } else {
-            dc->SetTransform(body);
-            shape(torso,White,16);
-        }
+        shape(tailShade,Shade,0);
+        stroke(tail,19.f);
+        dc->SetTransform(body);
+        shape(hair,White,17);
         for(int i:{-1,1}) {
             float step=i*a.stride;
-            float cx=girl?578.f+135*i:487.f+129*i;
+            float cx=578.f+135*i;
             float lift=std::max(0.f,step*72);
-            if(girl) {
-                auto leg=turn(-step*28,cx,1100)*base;
-                dc->SetTransform(leg);
-                // Fold the legs out to either side and keep the soles on the floor.
-                Point ankle{cx+42*i*a.sit,1191-lift-22*a.sit};
-                line({cx,1100+42*a.sit},ankle,91);
-                line({cx,1100+42*a.sit},ankle,63,Skin);
-                dc->SetTransform(scale(1,1+.48f*a.sit,0,0)*turn(i*19*a.sit,0,0)*
-                    move(ankle.x,ankle.y+9)*leg);
-                shape(foot,White,18);
-            } else {
-                dc->SetTransform(move(cx+step*42,1179-lift)*base);
-                oval(0,-34,98,94,White,15);
-                oval(0,14,95,49,White,15);
-                oval(0,-30,90,86,White);
-                oval(-i*39.f,-76,76,76,White);
-                for(float dx:{-28.f,7.f}) line({dx,39},{dx-4,56},9);
-            }
+            auto leg=turn(-step*28,cx,1100)*base;
+            dc->SetTransform(leg);
+            // Fold the legs out to either side and keep the soles on the floor.
+            Point ankle{cx+42*i*a.sit,1191-lift-22*a.sit};
+            line({cx,1100+42*a.sit},ankle,91);
+            line({cx,1100+42*a.sit},ankle,63,Skin);
+            dc->SetTransform(scale(1,1+.48f*a.sit,0,0)*turn(i*19*a.sit,0,0)*
+                move(ankle.x,ankle.y+9)*leg);
+            shape(foot,White,18);
         }
-        if(girl) {
-            dc->SetTransform(body);
-            shape(skirt,White,0);
-            shape(hem,Shade,0);
-            stroke(skirt,18);
-            oval(590,863,96,30,Shade,14);
-        }
+        dc->SetTransform(body);
+        shape(skirt,White,0);
+        shape(hem,Shade,0);
+        stroke(skirt,18);
+        oval(590,863,96,30,Shade,14);
     }
 
-    // Arm and paw share one endpoint. Use the actual transformed point for
+    // Use the actual transformed hand position for
     // cursor placement, even when a second press interrupts the first one.
-    Point arm(const Matrix& body,const Action& a,bool girl,int side) {
-        Point root=girl?Point{585+side*109.f,898}:Point{484+side*82.f,912};
+    Point arm(const Matrix& body,const Action& a,int side) {
+        Point root=Point{585+side*109.f,898};
         Point hand=side<0?a.left:a.right;
         float distance=hypotf(hand.x-root.x,hand.y-root.y);
         float angle=atan2f(hand.y-root.y,hand.x-root.x)*360/tau;
-        float radius=(girl?51.f:64.f)+18*a.reach;
-        const float width=girl?15.f:14.f;
-        Color color=girl?Skin:White;
+        float radius=51.f+18*a.reach;
+        const float width=15.f;
+        Color color=Skin;
         dc->SetTransform(body);
-        if(girl) {
-            auto elbow=mix(root,hand,.35f);
-            line(elbow,hand,84);
-            line(elbow,hand,60,Skin);
-            auto sleeve=Matrix::Scale(std::clamp(distance/180,.58f,1.65f),.88f)*
-                        turn(angle,0,0)*move(root.x,root.y)*body;
-            dc->SetTransform(sleeve);
-            shape(cloak,White,0);
-            shape(trim,Shade,0);
-            stroke(cloak,width);
-            dc->SetTransform(body);
-            oval(hand.x,hand.y,radius,radius,color,width);
-        } else {
-            line(root,hand,2*radius+width);
-            line(root,hand,2*radius-width,White);
-            // Leave the shoulder open to the body, with a rounded paw at the tip.
-            oval(root.x,root.y,radius+width*.55f,radius+width*.55f,White);
-            dc->SetTransform(turn(angle-90,hand.x,hand.y)*body);
-            for(float dx:{-22.f,14.f}) line({hand.x+dx,hand.y+radius-24},{hand.x+dx-4,hand.y+radius-5},9);
-        }
+        auto elbow=mix(root,hand,.35f);
+        line(elbow,hand,84);
+        line(elbow,hand,60,Skin);
+        auto sleeve=Matrix::Scale(std::clamp(distance/180,.58f,1.65f),.88f)*
+                    turn(angle,0,0)*move(root.x,root.y)*body;
+        dc->SetTransform(sleeve);
+        shape(cloak,White,0);
+        shape(trim,Shade,0);
+        stroke(cloak,width);
+        dc->SetTransform(body);
+        oval(hand.x,hand.y,radius,radius,color,width);
         return body.TransformPoint(hand);
     }
 
@@ -494,40 +455,39 @@ struct Dragon::Art {
     }
 };
 
-Dragon::Dragon(ID2D1Factory* factory,ID2D1DeviceContext* canvas,ID2D1StrokeStyle* round)
+DragonGirl::DragonGirl(ID2D1Factory* factory,ID2D1DeviceContext* canvas,ID2D1StrokeStyle* round)
     : art(std::make_unique<Art>(factory,canvas,round)) {
     hands.reserve(2);
 }
-Dragon::~Dragon()=default;
+DragonGirl::~DragonGirl()=default;
 
-void Dragon::draw(Look look,const Pose& p,const Shot& shot,int samples) {
+void DragonGirl::draw(const Pose& p,const Shot& shot,int samples) {
     hands.clear();
-    const bool girl=look==Look::DragonGirl;
-    const auto a=sample(p,girl);
-    float cx=girl?625.f:550.f, cy=girl?638.f:678.f;
-    float ratio=samples*shot.size/(girl?1215.f:1138.f);
+    const auto a=sample(p);
+    float cx=625.f, cy=638.f;
+    float ratio=samples*shot.size/1215.f;
     auto scene=move(-cx,-cy)*Matrix::Scale(ratio,ratio)*move(shot.width*samples*.5f,shot.height*samples*.5f);
     float yaw=cosf(tau*a.spin);
     float fit=1-.19f*fabsf(sinf(a.roll*tau/180));
     auto base=scale(fit*(.48f+.52f*fabsf(yaw)),fit,cx,cy)*turn(a.roll,cx,cy)*move(0,a.jump)*scene;
-    float crouch=(girl?.22f:.14f)*a.sit+.16f*a.nap;
+    float crouch=.22f*a.sit+.16f*a.nap;
     auto body=scale(1,1-crouch,0,1230)*move(0,a.bob)*base;
     const bool travel=p.clip==Clip::Walk || p.clip==Clip::Run;
     const bool back=yaw<0 || (travel && p.facing==Facing::Back);
-    auto head=girl?Matrix::Identity():Matrix::Scale(.77f,.81f)*move(42,98);
+    auto head=Matrix::Identity();
     if(travel) head=scale(1-.10f*fabsf(a.faceX),1,590,0)*head;
     head=head*move((travel?55:14)*a.faceX,425*crouch+52*a.nap+a.bob+7*a.faceY)*base;
-    if(!back) art->wings(body,a,girl);
-    art->lowerBody(base,body,a,girl);
-    art->head(head,a,girl,back);
+    if(!back) art->wings(body,a);
+    art->lowerBody(base,body,a);
+    art->head(head,a,back);
     if(back) {
-        art->wings(body,a,girl);
+        art->wings(body,a);
         return;
     }
     int side=p.clip==Clip::Drag?(p.gazeX<0?-1:1):p.strikeSide?p.strikeSide:p.clip==Clip::Right?1:-1;
     for(int i:{-1,1}) {
-        Point point=art->arm(body,a,girl,i);
-        if(aimedStrike(look,p.clip))
+        Point point=art->arm(body,a,i);
+        if(aimedStrike(Look::DragonGirl,p.clip))
             hands.push_back({-1,point.x/samples,point.y/samples,0,i<0?"Hand.L":"Hand.R"});
     }
     if(shot.effects) art->accents(p,body,side<0?a.left:a.right,side);

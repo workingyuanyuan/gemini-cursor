@@ -87,10 +87,12 @@ int side(HWND h) {
 void checkResources(const wchar_t* exe) {
     HMODULE m=LoadLibraryExW(exe,nullptr,LOAD_LIBRARY_AS_DATAFILE);
     check(m!=nullptr,"Embedded resources");
-    auto cat=FindResourceW(m,MAKEINTRESOURCEW(ID_CAT),RT_RCDATA);
-    check(cat&&SizeofResource(m,cat)>20,"Cat model resource");
-    auto model=static_cast<const char*>(LockResource(LoadResource(m,cat)));
-    check(model&&!memcmp(model,"GMC2",4),"Cat model header");
+    for(int id:{ID_CAT,ID_DRAGON}) {
+        auto res=FindResourceW(m,MAKEINTRESOURCEW(id),RT_RCDATA);
+        check(res&&SizeofResource(m,res)>20,"Quadruped model resource");
+        auto model=static_cast<const char*>(LockResource(LoadResource(m,res)));
+        check(model&&!memcmp(model,"GMC2",4),"Quadruped model header");
+    }
     for(int id:{ID_WHALE,ID_WHALE_REST,ID_WHALE_TURN}) {
         auto res=FindResourceW(m,MAKEINTRESOURCEW(id),RT_RCDATA);
         check(res && SizeofResource(m,res)>24,"Whale artwork resource");
@@ -180,6 +182,7 @@ void smoke(const wchar_t* exe) {
         send(pet,WM_COMMAND,1002);
         if(!inactive) until([&]{return IsWindowVisible(pet);},"Show pet");
         for(int i=0;i<lookCount;++i) {
+            if(Look(i)==Look::DragonGirl) continue;
             send(pet,WM_COMMAND,1010+i);
             check(prefs.read(L"Style")==i,"Tray style selection");
             check(prefs.read(L"OtherLooks")== (i<humanLookCount ? 1 : -1),"Tray Other flag");
@@ -189,7 +192,7 @@ void smoke(const wchar_t* exe) {
         check(prefs.read(L"WhaleSunny")==1,"Open smile from tray");
         send(pet,WM_COMMAND,1007);
         check(prefs.read(L"WhaleSunny")==0,"Confident pose from tray");
-        printf("5 size preferences / %d tray styles / settings saved\n",lookCount);
+        printf("5 size preferences / %d tray styles / settings saved\n",lookCount-1);
     }
     auto open=[&]() {
         Process other(exe,L"--studio");
@@ -211,7 +214,7 @@ void smoke(const wchar_t* exe) {
             }
         };
         auto openLookMenu=[&] { clickStudio(studio,282,31); };
-        auto openOther=[&] { clickStudio(studio,304,316); };
+        auto openOther=[&] { clickStudio(studio,304,260); };
         checkHumanKeysIgnored(Look::Whale,"Studio style shortcuts with menu closed");
         send(studio,WM_KEYDOWN,'5');
         checkLook(Look::Cat,"Studio Cat shortcut with menu closed");
@@ -243,7 +246,7 @@ void smoke(const wchar_t* exe) {
         checkLook(Look::Whale,"Studio Whale shortcut in first-level menu");
 
         openLookMenu();
-        for(int i=0;i<4;++i) send(studio,WM_KEYDOWN,VK_TAB);
+        for(int i=0;i<3;++i) send(studio,WM_KEYDOWN,VK_TAB);
         send(studio,WM_KEYDOWN,VK_RIGHT);
         send(studio,WM_KEYDOWN,VK_RIGHT);
         send(studio,WM_KEYDOWN,VK_RETURN);
@@ -265,20 +268,21 @@ void smoke(const wchar_t* exe) {
 
         openLookMenu();
         clickStudio(studio,304,204);
-        checkLook(Look::DragonGirl,"Select dragon human form in Studio");
-        openLookMenu();
-        clickStudio(studio,304,260);
-        checkLook(Look::Dragon,"Select dragon form in Studio");
-        send(studio,WM_KEYDOWN,'7');
-        checkLook(Look::DragonGirl,"Studio dragon human-form shortcut");
-        send(studio,WM_KEYDOWN,VK_NUMPAD8);
-        checkLook(Look::Dragon,"Studio dragon form numpad shortcut");
+        checkLook(Look::Dragon,"White Dragon defaults to its 3D form");
+        send(studio,WM_KEYDOWN,'B');
+        send(studio,WM_KEYDOWN,'B');
         send(studio,WM_KEYDOWN,'5');
+        send(studio,WM_KEYDOWN,'8');
+        checkLook(Look::Cat,"No second dragon shortcut");
+        send(studio,WM_KEYDOWN,VK_NUMPAD8);
+        checkLook(Look::Cat,"No second dragon numpad shortcut");
+        send(studio,WM_KEYDOWN,VK_NUMPAD7);
+        checkLook(Look::Dragon,"Studio White Dragon numpad shortcut");
 
         paintStudio(studio);
         const auto point=studioPoint(studio,620,300);
         send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
-        check(capturedWindow(studio)==studio,"3D stage captures orbit drag");
+        check(capturedWindow(studio)==studio,"3D dragon captures orbit drag");
         send(studio,WM_KEYDOWN,'6');
         checkLook(Look::Whale,"Switch to Whale during an orbit drag");
         check(capturedWindow(studio)!=studio,"Switching to Whale releases orbit capture");
@@ -299,9 +303,20 @@ void smoke(const wchar_t* exe) {
         const float split=std::clamp(client.right/scale*.3525f,355.f,455.f);
         clickStudio(studio,split+331,120);
         check(prefs.read(L"WhaleSunny")==1,"Choose smile in the Library");
-        send(studio,WM_KEYDOWN,'8');
+        send(studio,WM_KEYDOWN,'7');
         clickStudio(studio,split+234,120);
         checkLook(Look::DragonGirl,"Switch to dragon human form in the Library");
+        paintStudio(studio);
+        send(studio,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        check(capturedWindow(studio)!=studio,"Dragon human form has no orbit drag");
+        send(studio,WM_LBUTTONUP,0,point);
+        send(studio,WM_KEYDOWN,'5');
+        send(studio,WM_KEYDOWN,'7');
+        checkLook(Look::DragonGirl,"Shortcut restores dragon human form");
+        send(studio,WM_KEYDOWN,'6');
+        openLookMenu();
+        clickStudio(studio,304,204);
+        checkLook(Look::DragonGirl,"Single dragon menu item restores human form");
         clickStudio(studio,split+291,120);
         checkLook(Look::Dragon,"Switch to dragon form in the Library");
         send(studio,WM_KEYDOWN,'6');
@@ -333,6 +348,8 @@ void smoke(const wchar_t* exe) {
         printf("Whale playground drag uses the physical left button (swapped=%d)\n",int(swapped));
 
         send(studio,WM_KEYDOWN,'7');
+        check(prefs.read(L"Style")==int(Look::Dragon),"Playground restores dragon form");
+        clickStudio(studio,234,120);
         clickStudio(studio,291,120);
         check(prefs.read(L"Style")==int(Look::Dragon),"Switch to dragon form in the playground");
         clickStudio(studio,234,120);
@@ -385,29 +402,27 @@ void smoke(const wchar_t* exe) {
         send(desktopFor(restarted),WM_COMMAND,1000+128);
         check(prefs.read(L"Size")==128,"Save settings after restart");
         check(prefs.read(L"Style")==int(Look::Cream),"Explicit style survives app restart");
-        send(desktopFor(restarted),WM_COMMAND,1010+int(Look::DragonGirl));
-        check(prefs.read(L"Style")==int(Look::DragonGirl),"Switch from Other to dragon human form");
+        send(desktopFor(restarted),WM_COMMAND,1010+int(Look::Dragon));
+        check(prefs.read(L"Style")==int(Look::DragonGirl),"Tray restores human form across styles and restarts");
         check(prefs.read(L"OtherLooks")==-1,"Dragon human form clears the Other flag");
         stop(restarted);
         printf("Whale survives restart / legacy style defaults to Cat / explicit Other selection survives restart\n");
 
-        Process dragonGirl(exe);
-        HWND dragonGirlPet=desktopFor(dragonGirl);
-        send(dragonGirlPet,WM_COMMAND,1000+104);
-        check(prefs.read(L"Style")==int(Look::DragonGirl),"Dragon human form survives restart");
-        send(dragonGirlPet,WM_COMMAND,1010+int(Look::Dragon));
-        check(prefs.read(L"Style")==int(Look::Dragon),"Switch from human form to dragon form in tray");
-        stop(dragonGirl);
-
-        Process dragon(exe);
-        HWND dragonPet=desktopFor(dragon);
-        send(dragonPet,WM_COMMAND,1000+128);
-        check(prefs.read(L"Style")==int(Look::Dragon),"Dragon form survives restart");
-        check(prefs.read(L"WhaleSunny")==1,"Whale smile survives both dragon launches");
-        send(dragonPet,WM_COMMAND,1010+int(Look::DragonGirl));
-        check(prefs.read(L"Style")==int(Look::DragonGirl),"Switch from dragon form to human form in tray");
-        stop(dragon);
-        printf("Both dragon forms survive restart and switch in both directions\n");
+        for(Look form:{Look::DragonGirl,Look::Dragon}) {
+            prefs.write(L"Style",form==Look::DragonGirl?L"6":L"7");
+            prefs.write(L"DragonForm",nullptr);
+            Process dragon(exe);
+            HWND dragonPet=desktopFor(dragon);
+            send(dragonPet,WM_COMMAND,1000+104);
+            check(prefs.read(L"Style")==int(form),"Legacy active dragon form survives restart");
+            send(dragonPet,WM_COMMAND,1010+int(Look::Cat));
+            check(prefs.read(L"DragonForm")==int(form),"Legacy form migrated independently of active style");
+            send(dragonPet,WM_COMMAND,1010+int(Look::Dragon));
+            check(prefs.read(L"Style")==int(form),"Tray restores migrated form");
+            check(prefs.read(L"WhaleSunny")==1,"Whale smile survives dragon launches");
+            stop(dragon);
+        }
+        printf("Both legacy dragon forms migrate and persist independently of the active character\n");
     }
 }
 }

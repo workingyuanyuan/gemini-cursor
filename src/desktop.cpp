@@ -247,7 +247,7 @@ struct Desktop::State {
             break;
         default:
             if (id>=styleBase && id<styleBase+lookCount) {
-                prefs->look=Look(id-styleBase);
+                prefs->look=prefs->categoryLook(Look(id-styleBase));
                 break;
             }
             if (std::find(std::begin(sizes), std::end(sizes), int(id) - sizeBase) == std::end(sizes))
@@ -287,8 +287,7 @@ struct Desktop::State {
             AppendMenuW(looks, flag(prefs->look == Look::Whale && prefs->sunny == (variant!=0)),
                         confidentWhale + variant, label.c_str());
         }
-        for (Look look : {Look::DragonGirl, Look::Dragon})
-            AppendMenuW(looks, flag(prefs->look == look), styleBase + int(look), lookNames[int(look)]);
+        AppendMenuW(looks, flag(isDragon(prefs->look)), styleBase + int(Look::Dragon), categoryName(Look::Dragon));
         // A native cascading submenu opens on hover. Wait for explicit activation instead.
         AppendMenuW(looks,flag(int(prefs->look)<humanLookCount),otherLooks,L"其他…");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(looks), L"角色風格(&L)");

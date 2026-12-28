@@ -13,7 +13,7 @@ TAIL=[(0,491,-233,55),(12,425,-327,49),(31,345,-393,43),
       (16,73,-445,24),(13,64,-442,14),(11,60,-440,.1)]
 
 
-def rig(m):
+def rig(m,tail=TAIL):
     j=m.joint
     j('Root',None,(0,410,0))
     j('Hips','Root',(0,505,-146))
@@ -29,7 +29,7 @@ def rig(m):
         j('Thigh'+k,'Hips',(s*89,505,-133))
         j('Shoe'+k,'Thigh'+k,(s*119,715,-216 if s>0 else -112))
     parent='Hips'
-    for i,p in enumerate(TAIL[:6]):
+    for i,p in enumerate(tail[:6]):
         name='Tail' if not i else f'Tail.{i}'
         j(name,parent,p[:3])
         parent=name
@@ -77,9 +77,7 @@ def face(m):
     patch(123+51*r*np.cos(a)**3,229+61*r*np.sin(a)**3,'fffdf0',ears)
 
 
-def body(m):
-    m.orb((0,516,-26),(180,173,348),INDIGO,FLAT,seg=64,rings=38,power=.82,
-          bind=lambda p,t:chain(p[...,2],[(-145,'Hips'),(152,'Chest')]))
+def legs(m,colour):
     for s,k in SIDES:
         for front in (False,True):
             base=('Arm' if front else 'Thigh')+k
@@ -96,7 +94,13 @@ def body(m):
                   (x,y,z,62)]
             # Sample the cap by angle to keep the toe round even at studio zoom.
             path.extend((x,y+10+62*sin(a),z+4,62*cos(a)) for a in np.linspace(0,pi/2,18))
-            m.tube(path,INDIGO,FLAT,weight,seg=40,steps=96)
+            m.tube(path,colour,FLAT,weight,seg=40,steps=96)
+
+
+def body(m):
+    m.orb((0,516,-26),(180,173,348),INDIGO,FLAT,seg=64,rings=38,power=.82,
+          bind=lambda p,t:chain(p[...,2],[(-145,'Hips'),(152,'Chest')]))
+    legs(m,INDIGO)
     lengths=np.r_[0,np.cumsum(np.linalg.norm(np.diff(np.array(TAIL)[:,:3],axis=0),axis=1))]
     weights=[(v/lengths[-1],f'Tail.{i}' if i else 'Tail') for i,v in enumerate(lengths[:6])]
     m.tube(TAIL,lambda p,t:ramp(t,(.24,INDIGO),(.59,'7265cc'),(.94,'c18bff')),

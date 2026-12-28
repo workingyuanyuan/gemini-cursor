@@ -2,6 +2,7 @@
 #include <winuser.h>
 ID_MODEL RCDATA "gemini.bin"
 ID_CAT RCDATA "cat.bin"
+ID_DRAGON RCDATA "dragon.bin"
 ID_WHALE RCDATA "..\\art\\DeepSeek.png"
 ID_WHALE_REST RCDATA "..\\art\\DeepSeek-rest.png"
 ID_WHALE_TURN RCDATA "..\\art\\DeepSeek-turn.png"

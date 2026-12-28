@@ -318,9 +318,9 @@ void clicksAndDragging() {
     CHECK(farClicks.tick(.61).pose.clip==Clip::Idle);
 }
 
-void catPositionAndContact() {
+void quadrupedPositionAndContact(Look look) {
     Simulation sim;
-    sim.look=Look::Cat;
+    sim.look=look;
     sim.p.rawButtons=true;
     const auto resting=sim.tick();
     CHECK(near(resting.x-sim.p.x, .50f*height) && near(resting.y-sim.p.y, -.30f*height));
@@ -356,9 +356,9 @@ void catPositionAndContact() {
     sim.p.left=false;
     CHECK(sim.tick(.016).pose.clip!=Clip::Left);
 
-    // At the top of the screen the cat has room to stand below the pointer.
+    // At the top of the screen the companion has room to stand below the pointer.
     Simulation top;
-    top.look=Look::Cat;
+    top.look=look;
     top.p.y=5;
     CHECK(top.tick().y>top.p.y);
 }
@@ -412,6 +412,15 @@ void flatClickContact(Look look) {
             CHECK(!sim.follow.contactTarget(sim.now+.001, targetX, targetY));
         }
     }
+
+    Simulation middle;
+    middle.look=look;
+    middle.p.pressMiddle=true;
+    CHECK(middle.tick().pose.clip==Clip::Both);
+    const auto gesture=middle.tick(strikeImpact);
+    CHECK(gesture.pose.clip==Clip::Both && gesture.strikeWeight==0);
+    float x=0,y=0;
+    CHECK(!middle.follow.contactTarget(middle.now, x, y));
 }
 
 void dragonLocomotionAndLookSwitch() {
@@ -428,7 +437,10 @@ void dragonLocomotionAndLookSwitch() {
                     verifyClear(result, sim.p, sim.size);
                 }
                 CHECK(result.pose.clip==(speed==1.f ? Clip::Walk : Clip::Run));
-                CHECK(result.pose.facing==(direction<0 ? Facing::Left : Facing::Right));
+                if(look==Look::DragonGirl)
+                    CHECK(result.pose.facing==(direction<0 ? Facing::Left : Facing::Right));
+                else
+                    CHECK(direction*result.pose.lean>0);
             }
         }
 
@@ -436,11 +448,13 @@ void dragonLocomotionAndLookSwitch() {
                           look==Look::Dragon ? Look::DragonGirl : Look::Dragon}) {
             Simulation sim;
             sim.look=look;
-            sim.p.pressLeft=true;
-            CHECK(sim.tick().pose.clip==Clip::Left);
+            const Clip strike=look==Look::Dragon ? Clip::Both : Clip::Left;
+            sim.p.pressMiddle=strike==Clip::Both;
+            sim.p.pressLeft=strike==Clip::Left;
+            CHECK(sim.tick().pose.clip==strike);
             sim.p.pressRight=true;
             const auto contact=sim.tick(strikeImpact);
-            CHECK(contact.pose.clip==Clip::Left && near(contact.strikeWeight, 1));
+            CHECK(contact.pose.clip==strike && near(contact.strikeWeight, 1));
 
             sim.look=next;
             const auto switched=sim.tick(1./60);
@@ -522,9 +536,9 @@ void whaleSpecialClicks() {
     CHECK(cheer.entered && cheer.pose.clip==Clip::Meow && cheer.strikeWeight==0);
 }
 
-void catPreemption() {
+void quadrupedPreemption(Look look) {
     Simulation sim;
-    sim.look=Look::Cat;
+    sim.look=look;
     sim.p.rawButtons=true;
     sim.tick();
     CHECK(sim.tick(23).pose.clip==Clip::Sleep);
@@ -554,7 +568,7 @@ void catPreemption() {
     CHECK(result.entered && result.pose.clip==Clip::Both);
 
     Simulation flick;
-    flick.look=Look::Cat;
+    flick.look=look;
     flick.p.pressLeft=flick.p.pressRight=flick.p.pressMiddle=true;
     flick.p.hasPressPoint=true;
     flick.p.pressX=-650;
@@ -571,7 +585,7 @@ void catPreemption() {
 
     // A delayed timer must skip stale presses for monitor selection as well as playback.
     Simulation stalled;
-    stalled.look=Look::Cat;
+    stalled.look=look;
     stalled.p.pressLeft=true;
     stalled.tick();
     stalled.p.pressRight=true;
@@ -583,7 +597,7 @@ void catPreemption() {
     CHECK(stalled.tick(.19).pose.clip==Clip::Both);
 
     Simulation burst;
-    burst.look=Look::Cat;
+    burst.look=look;
     for (int i=0;i<10;++i) {
         burst.p.pressLeft=true;
         auto tap=burst.tick(.045);
@@ -594,7 +608,7 @@ void catPreemption() {
 
     // Finish contact before honouring a wheel step during recovery.
     Simulation wheel;
-    wheel.look=Look::Cat;
+    wheel.look=look;
     wheel.p.pressMiddle=true;
     CHECK(wheel.tick().pose.clip==Clip::Both);
     wheel.p.wheel=-120;
@@ -603,7 +617,7 @@ void catPreemption() {
     CHECK(result.entered && result.pose.clip==Clip::Scroll && result.pose.direction==-1);
 
     Simulation asleep;
-    asleep.look=Look::Cat;
+    asleep.look=look;
     asleep.tick();
     CHECK(asleep.tick(23).pose.clip==Clip::Sleep);
     asleep.p.pressLeft=true;
@@ -708,13 +722,15 @@ int main() {
     locomotion();
     whaleLocomotion();
     clicksAndDragging();
-    for (Look look : {Look::Whale, Look::DragonGirl, Look::Dragon})
+    for (Look look : {Look::Whale, Look::DragonGirl})
         flatClickContact(look);
     dragonLocomotionAndLookSwitch();
     whaleClickInterruption();
     whaleSpecialClicks();
-    catPositionAndContact();
-    catPreemption();
+    for (Look look : {Look::Cat, Look::Dragon}) {
+        quadrupedPositionAndContact(look);
+        quadrupedPreemption(look);
+    }
     wheelAndBusy();
     restAndWake();
     shaking(false);

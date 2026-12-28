@@ -35,10 +35,10 @@ enum Hit : int {
     scrub,exportStill,exportSheet,smaller,larger,palette,closePalette,otherLooks,
     confidentWhale,sunnyWhale,humanoidForm,dragonForm,
     chooseLook=50,chooseCat=chooseLook+int(Look::Cat),
-    chooseWhale=chooseLook+int(Look::Whale),chooseDragonGirl=chooseLook+int(Look::DragonGirl),
+    chooseWhale=chooseLook+int(Look::Whale),
     chooseDragon=chooseLook+int(Look::Dragon),thumb=100
 };
-constexpr int mainLookItems[]={chooseCat,chooseWhale,chooseDragonGirl,chooseDragon,otherLooks};
+constexpr int mainLookItems[]={chooseCat,chooseWhale,chooseDragon,otherLooks};
 constexpr int primaryLookCount=ARRAYSIZE(mainLookItems)-1;
 enum class LookMenu { Closed, Main, Other };
 struct RegionHit { int id; Rect rect; };
@@ -142,7 +142,7 @@ struct Studio::State {
 
     Look lastLook=Look::Mist, viewLook=Look::Mist;
     bool lastSunny=false;
-    static float defaultYaw(Look look) { return look==Look::Cat?-39.f:-8.f; }
+    static float defaultYaw(Look look) { return look==Look::Cat?-39.f:look==Look::Dragon?-28.f:-8.f; }
     LookMenu menu=LookMenu::Closed;
     float W=designW,H=designH,scale=1,split=407;
     Rect stage{}, timeline{};
@@ -226,13 +226,14 @@ struct Studio::State {
     bool sunnyWhalePose() const { return prefs->look==Look::Whale && prefs->sunny; }
     float viewYaw() const { return flatLook()?0.f:yaw*rad; }
     float viewPitch() const { return flatLook()?0.f:pitch*rad; }
+    Look menuLook(int id) const { return prefs->categoryLook(Look(id-chooseLook)); }
     bool hasPendingTiles() const {
         if(!inPlay) {
             for(int i=0;i<clipCount;++i) if(!thumbnails[i]) return true;
             for(int i=0;i<samples;++i) if(!film[i]) return true;
         }
         if(menu!=LookMenu::Closed) {
-            for(int i=0;i<primaryLookCount;++i) if(!looks[mainLookItems[i]-chooseLook]) return true;
+            for(int i=0;i<primaryLookCount;++i) if(!looks[int(menuLook(mainLookItems[i]))]) return true;
             if(menu==LookMenu::Other) {
                 for(int i=0;i<humanLookCount;++i) if(!looks[i]) return true;
             }
@@ -451,7 +452,7 @@ struct Studio::State {
             fill(206,p,{206,206,180,lyaw,lpitch,false,true},looks[int(lk)]);
         };
         if(menu!=LookMenu::Closed) {
-            for(int i=0;i<primaryLookCount;++i) ensureLookTile(Look(mainLookItems[i]-chooseLook));
+            for(int i=0;i<primaryLookCount;++i) ensureLookTile(menuLook(mainLookItems[i]));
             if(menu==LookMenu::Other) {
                 for(int i=0;i<humanLookCount;++i) ensureLookTile(Look(i));
             }
@@ -464,7 +465,7 @@ struct Studio::State {
                 Pose p; p.clip=keyClip; p.phase=poster(keyClip,prefs->look);
                 p.sunny=sunnyWhalePose();
                 const float view=flatLook()?0.f:keyClip==Clip::Run?-.62f:keyClip==Clip::Walk?.46f:
-                    keyClip==Clip::Drag?-.43f:prefs->look==Look::Cat?-39*rad:-.09f;
+                    keyClip==Clip::Drag?-.43f:isQuadruped(prefs->look)?defaultYaw(prefs->look)*rad:-.09f;
                 fill(176,p,{176,176,144,view,flatLook()?0.f:.06f,false,true},thumbnails[i]);
             };
             ensureThumb(int(selected));
@@ -545,7 +546,7 @@ struct Studio::State {
         const auto lookButton=box(228,14,108,34);
         hotspot(palette,lookButton);
         g.rect(lookButton,color(hovered(palette)||menu!=LookMenu::Closed?0xe5dfff:0xf0edff),11);
-        g.text(lookNames[int(prefs->look)],box(235,14,73,34),13.5f,color(accent),700,true);
+        g.text(categoryName(prefs->look),box(235,14,73,34),13.5f,color(accent),700,true);
         g.path({{312,29},{316,33},{320,29}},color(accent),false,1.65f);
         Rect tabs=box(center-114,11,228,40);
         g.rect(tabs,color(0xf2f2f9),13);
@@ -619,14 +620,14 @@ struct Studio::State {
         };
         for(int i=0;i<primaryLookCount;i++) {
             const int id=mainLookItems[i];
-            const Look look=Look(id-chooseLook);
+            const Look look=menuLook(id);
             const bool active=prefs->look==look;
             const float y=64.f+56*i;
             item(id,box(228,y,184,52),active);
             g.image(preview(look),box(233,y+1,50,50));
-            g.text(lookNames[int(look)],box(292,y+1,90,50),15,color(active?accent:ink),700);
+            g.text(categoryName(look),box(292,y+1,90,50),15,color(active?accent:ink),700);
             if(active) g.path({{382,y+26},{387,y+31},{396,y+21}},color(accent),false,2);
-            else g.text(std::to_wstring(int(look)+1),box(379,y+1,21,50),11,color(muted),600,true,true);
+            else g.text(std::to_wstring(humanLookCount+i+1),box(379,y+1,21,50),11,color(muted),600,true,true);
         }
         item(otherLooks,box(228,otherRow,184,52),expanded || human);
         const auto tint=color(expanded || human?accent:gray);
@@ -761,8 +762,8 @@ struct Studio::State {
         const auto name=clipName(shown,prefs->look);
         auto label=inPlay?L"游標試玩":name;
         g.text(label,box(x+25,top+20,172,36),24,mainColor,700);
-        if(flatLook()) {
-            const bool dragon=isDragon(prefs->look);
+        const bool dragon=isDragon(prefs->look);
+        if(dragon || prefs->look==Look::Whale) {
             const bool second=dragon?prefs->look==Look::Dragon:prefs->sunny;
             const wchar_t* const forms[]={L"人形",L"龍形"};
             const float optionWidth=dragon?57.f:84.f;
@@ -961,7 +962,7 @@ struct Studio::State {
         const Look look=prefs->look;
         const bool sunny=sunnyWhalePose();
         const float angle=viewYaw(),tilt=viewPitch();
-        if(flatLook())
+        if(isDragon(look) || flatLook())
             swprintf_s(file,L"%ls-%ls%ls%ls.png",lookNames[int(look)],sunny?L"開心笑臉-":L"",
                        clipName(selected,look),sheet?L"-序列":L"");
         else swprintf_s(file,L"Gemini-%ls%ls.png",clipName(selected,look),sheet?L"-序列":L"");
@@ -1079,7 +1080,7 @@ struct Studio::State {
         if(id>=chooseLook && id<chooseLook+lookCount) {
             if(id<chooseLook+humanLookCount && menu!=LookMenu::Other) return;
             showMenu(LookMenu::Closed);
-            prefs->look=Look(id-chooseLook);
+            prefs->look=menuLook(id);
             changed();
             return;
         }
@@ -1109,7 +1110,7 @@ struct Studio::State {
         case humanoidForm:case dragonForm: {
             const auto look=id==humanoidForm?Look::DragonGirl:Look::Dragon;
             if(prefs->look!=look) {
-                prefs->look=look;
+                prefs->look=prefs->dragonLook=look;
                 changed();
             }
             break;
@@ -1124,7 +1125,7 @@ struct Studio::State {
         case bones:showBones=!showBones;break;
         case reset:
             if(!flatLook()) {
-                yaw=prefs->look==Look::Cat?defaultYaw(prefs->look):0;
+                yaw=isQuadruped(prefs->look)?defaultYaw(prefs->look):0;
                 pitch=4;
                 resetFilm();
             }
@@ -1194,7 +1195,7 @@ struct Studio::State {
         }
         // A release can arrive over a toolbar after a press in the playground.
         // Raw input on the desktop reports the physical sides of the mouse.
-        const bool swapped=inPlay && (prefs->look==Look::Cat || flatLook()) && GetSystemMetrics(SM_SWAPBUTTON);
+        const bool swapped=inPlay && tracksPress(prefs->look) && GetSystemMetrics(SM_SWAPBUTTON);
         bool& left=swapped?probe.right:probe.left;
         bool& right=swapped?probe.left:probe.right;
         if(msg==WM_LBUTTONUP) left=false;
@@ -1272,7 +1273,11 @@ struct Studio::State {
     }
     void key(WPARAM vk) {
         if(vk>=VK_NUMPAD1 && vk<=VK_NUMPAD9) vk='1'+vk-VK_NUMPAD1;
-        if(vk>='1'+humanLookCount && vk<'1'+lookCount) { invoke(chooseLook+int(vk-'1'));return; }
+        constexpr WPARAM firstPrimary='1'+humanLookCount;
+        if(vk>=firstPrimary && vk<firstPrimary+primaryLookCount) {
+            invoke(mainLookItems[vk-firstPrimary]);
+            return;
+        }
         if(menu!=LookMenu::Closed) {
             const bool other=menu==LookMenu::Other;
             if(other && vk>='1' && vk<WPARAM('1'+humanLookCount))
@@ -1596,6 +1601,7 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
     if(look!=Look::Count) {
         if(int(look)>=lookCount) return false;
         s.prefs->look=look;
+        if(isDragon(look)) s.prefs->dragonLook=look;
     } else if(mode>=5 && mode<10) s.prefs->look=Look(mode-5);
     wchar_t sunny[2]{};
     if(GetEnvironmentVariableW(L"GEMINI_TEST_WHALE_SUNNY",sunny,ARRAYSIZE(sunny))==1)

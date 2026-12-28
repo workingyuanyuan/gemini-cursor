@@ -10,6 +10,7 @@ from mathutils import Matrix, Quaternion
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+MODELS = {'gemini': 'Gemini', 'cat': 'GeminiCat', 'dragon': 'WhiteDragon'}
 
 
 def read_glb(model):
@@ -78,6 +79,12 @@ def check(model):
     assert weighted_names <= set(body.vertex_groups.keys()) <= bone_names
     if model.stem == 'Gemini':
         assert len(bone_names) == 49 and set(body.vertex_groups.keys()) == bone_names
+    if model.stem == 'WhiteDragon':
+        for side in ('.L', '.R'):
+            wing = rig.data.bones['Wing' + side]
+            tip = rig.data.bones['WingTip' + side]
+            assert wing.parent.name == 'Chest' and tip.parent == wing
+            assert 'Wings' in tip.collections and 'Wings' in wing.collections
     for i, node in enumerate(nodes):
         parent = rig.data.bones[node['name']].parent
         assert (parent.name if parent else None) == (nodes[parents[i]]['name'] if i in parents else None)
@@ -96,7 +103,7 @@ def check(model):
         count = max(len(arrays[s['input']]) for s in clip['samplers'])
         assert np.allclose(action.frame_range, [0, count - 1])
         samples = [0, round(.36 * (count - 1))]
-        if model.stem == 'GeminiCat' and action.name in ('Left', 'Right', 'Both'):
+        if model.stem in ('GeminiCat', 'WhiteDragon') and action.name in ('Left', 'Right', 'Both'):
             samples.append(2)
         for frame in samples:
             pose = [dict(translation=n['translation'], rotation=n.get('rotation', (0, 0, 0, 1)),
@@ -131,6 +138,6 @@ def check(model):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('model', nargs='?', choices=('gemini', 'cat'), default='gemini')
+    parser.add_argument('model', nargs='?', choices=MODELS, default='gemini')
     args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
-    check(ROOT / 'models' / ('GeminiCat.glb' if args.model == 'cat' else 'Gemini.glb'))
+    check(ROOT / 'models' / (MODELS[args.model] + '.glb'))

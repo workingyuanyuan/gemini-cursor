@@ -1,6 +1,6 @@
 # Gemini cursor
 
-讓桌面角色跟著滑鼠移動。預設的 **星萌貓** 會伸爪拍向點擊處。**大肥魚** 是以 DeepSeek 動漫形象設計的 2D 同人角色，會歪頭看著游標、拍出水花、追泡泡，累了就捲起鯨尾睡覺。**白龍** 能在人形和龍形之間切換，會用手或前爪拍出星光。另有四款 Gemini 人形可選。互動方式參考 [Cat Cursor](https://cat-cursor-xi.vercel.app/)。
+讓桌面角色跟著滑鼠移動。預設的 **星萌貓** 會伸爪拍向點擊處。**大肥魚** 是以 DeepSeek 動漫形象設計的 2D 同人角色，會歪頭看著游標、拍出水花、追泡泡，累了就捲起鯨尾睡覺。**白龍** 可以在 2D 人形和 3D 龍形之間切換。另有四款 Gemini 人形可選。互動方式參考 [Cat Cursor](https://cat-cursor-xi.vercel.app/)。
 
 [看大肥魚的 16 組動作](docs/DeepSeek.mp4)　·　[看星萌貓的拍擊和慢動作](docs/GeminiCat.mp4)
 
@@ -18,9 +18,12 @@
 
 ### 白龍的兩種形態
 
-在工作室按 **7** 選擇白龍人形，按 **8** 換成小白龍。選到白龍後，動作圖鑑和游標試玩的預覽區上方都會顯示「形態」，可直接點選 **人形** 或 **龍形**。在桌面上也能從系統匣的「角色風格」切換。程式會記住上次選擇，匯出也會使用目前的形態。
+工作室和系統匣的角色選單都只有一個「白龍」。在工作室按 **7** 就能選取。第一次選白龍時會顯示龍形，之後會記住上次的形態。舊版已選用的白龍也會保留原形態。
 
-兩種形態都有 16 組動作。左鍵拍出星光，右鍵眨眼重拍，中鍵展翼躍起。連按兩下左鍵會連拍後歡呼，按住拖曳會追星。移動時會踏步、拍翅和甩尾，向上走時能看到背影。靜置後會坐下、打盹和熟睡。
+在動作圖鑑或游標試玩的預覽區上方，用「形態」切換 **人形** 或 **龍形**。兩種形態各有 16 組動作，桌面和匯出都會套用當前選擇。
+
+- **龍形**會踏步、拍翅、甩尾。按左右鍵會伸出對應的前爪，按中鍵會雙爪撲下。連按兩下會連拍。在動作圖鑑中拖曳可旋轉視角，按 **B** 可查看骨架。
+- **人形**左鍵拍出星光，右鍵眨眼重拍，中鍵展翼躍起。連按兩下左鍵會連拍後歡呼，按住拖曳會追星。
 
 ![白龍的形態切換與動作圖鑑](docs/WhiteDragon.png)
 
@@ -42,7 +45,7 @@
 ### 其他角色和工作室操作
 
 <details>
-<summary>八款造型與尺寸對照</summary>
+<summary>角色、形態與尺寸對照</summary>
 
 | 其他選單內的按鍵 | 風格 | 特徵 |
 | --- | --- | --- |
@@ -63,12 +66,13 @@
 
 ## 造型與動作
 
-白龍依照 [Q 版人形](art/WhiteDragon-2D-chibi.png)與[小白龍](art/WhiteDragon-chibi.png)設計稿，以 [Direct2D 向量圖形](src/dragon.cpp)繪製。兩種形態共用彎角、呆毛、紫眼和單側編結，手腳、翅膀與尾巴各自活動。桌面與試玩使用畫面上的手心或爪心對準按下的位置。
+白龍的 [Q 版人形](art/WhiteDragon-2D-chibi.png)由 [Direct2D](src/dragon.cpp) 繪製。[小白龍](art/WhiteDragon-chibi.png)則用[四足模型](tools/dragon.py)呈現，沿用星萌貓的步態和前爪定位，另以兩對關節控制翅膀的展開和收攏。兩種形態共用彎角、呆毛、紫眼和單側編結。
 
 大肥魚參考使用者提供的 ZipZipPipe 系列立繪與表情貼圖，保留鉤形呆毛、橫伸的鰭耳、藍色蝴蝶結、漸層髮尾及雙葉鯨尾。用 ImageGen 製作[正面原畫](art/DeepSeek.png)、[轉身](art/DeepSeek-turn.png)和[休息](art/DeepSeek-rest.png)，並保存[繪圖提示詞](art/deepseek-prompts.txt)。[2D 繪製程式](src/whale.cpp) 以 Direct2D 分層繪製，依照動作控制關節、視線、表情、頭髮和尾巴。坐姿、睡姿和轉身使用獨立畫格。歡呼的水泡聲以 Sound 生成。
 
 星萌貓保留粉金眼圈和一顆白色四芒星，只有尾巴從靛藍漸變成淡紫。人形款以兩張表情貼圖的比例、異色瞳、四芒星髮夾和全身圖的深藍星飾裙為主。用內建 ImageGen 製作 [Q 版三視圖](art/Gemini-turnaround.png)，並保留[繪圖提示詞](art/turnaround-prompt.txt)。角色由曲線、旋轉面和三角網格建立，頂點最多有四個骨骼權重。原始短音效以 Sound 生成。貓掌聲由原點擊聲疊合降調音軌並縮短尾音。
 
+- [WhiteDragon.blend](models/WhiteDragon.blend) 和 [WhiteDragon.glb](models/WhiteDragon.glb) 含 30 個關節和 16 組動作，可分別調整翼根、翼尖和六節龍尾。
 - [GeminiCat.blend](models/GeminiCat.blend) 和 [GeminiCat.glb](models/GeminiCat.glb) 含 26 根骨骼和 16 組貓咪動作。左右前掌各有一個定位點。桌面和試玩模式用投影後的掌心位置對準按下時的座標，雙爪以中點對準。
 - [Gemini.blend](models/Gemini.blend) 含 49 根骨骼與 16 個可編輯動作。Blender 5.3 的 Layout 可看頂點顏色，Animation 可選取動作與骨骼。
 - [Gemini.glb](models/Gemini.glb) 是原始骨架、動作與頂點色。另可產生四款 GLB，各自保留材質顏色、頭身比例與完整動作。它們使用 `KHR_materials_unlit`，將靜止姿勢的光色寫入頂點。Windows 中的動態高光、輪廓、地面影子與星光特效需要即時著色器。
@@ -102,6 +106,7 @@ tools/win.sh studio
 tools/win.sh looks
 blender -b -t 2 --factory-startup --python-exit-code 1 -P tools/blend.py
 blender -b -t 2 --factory-startup --python-exit-code 1 -P tools/blend.py -- cat
+blender -b -t 2 --factory-startup --python-exit-code 1 -P tools/blend.py -- dragon
 tools/showcase.sh
 .venv/bin/python tools/cat_preview.py
 .venv/bin/python tools/whale_preview.py

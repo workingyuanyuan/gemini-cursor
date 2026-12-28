@@ -213,10 +213,10 @@ struct Renderer::Impl {
         BoneBox boxes[jointLimit]{};
         Track tracks[clipCount]{};
         std::vector<JointPoint> projected;
-    } human,cat;
+    } human,cat,dragon;
     HINSTANCE resources=nullptr;
     std::unique_ptr<FlatCanvas> flat;
-    Model& current() { return look==Look::Cat ? cat : human; }
+    Model& current() { return look==Look::Dragon ? dragon : look==Look::Cat ? cat : human; }
     std::wstring message;
     bool warp=false, ready=false;
     Look look=Look::Mist;
@@ -233,7 +233,7 @@ struct Renderer::Impl {
         Model& asset=current();
         if(asset.vertices) return asset;
         Model loaded;
-        Blob model(resources,look==Look::Cat ? ID_CAT : ID_MODEL);
+        Blob model(resources,look==Look::Dragon ? ID_DRAGON : look==Look::Cat ? ID_CAT : ID_MODEL);
         if(std::memcmp(model.take(4),"GMC2",4)!=0) throw std::runtime_error("Wrong model version");
         const auto vertexCount=model.read<unsigned>();
         loaded.numIndices=model.read<int>(); loaded.count=model.read<int>();
@@ -322,7 +322,7 @@ struct Renderer::Impl {
 
     void poseFrame(const Pose& pose, const Shot& shot, int ss, Frame& frame, D3D11_RECT& scissor) {
         auto& [vertices,indices,count,numIndices,bones,boxes,tracks,projected]=ensureModel();
-        const bool kitten=look==Look::Cat;
+        const bool quadruped=isQuadruped(look);
         XMMATRIX absolute[jointLimit];
         const float pixels=shot.size/820.f;
         const auto camera=XMMatrixTranslation(0,-410.f,0)*XMMatrixRotationY(shot.yaw)*XMMatrixRotationX(shot.pitch);
@@ -352,8 +352,8 @@ struct Renderer::Impl {
                 if(pose.clip==Clip::Scroll && pose.direction<0) turn=XMMatrixTranspose(turn);
                 turn=turn*XMMatrixRotationY(pose.yaw)*XMMatrixRotationZ(-.084f*pose.lean);
             } else if(point.name=="Head") {
-                if(!kitten) sample.scale={headScale,headScale,headScale};
-                turn=turn*XMMatrixRotationRollPitchYaw(pose.pitch*.80f,kitten?-.51f*std::max(pose.gazeX,0.f):pose.gazeX*.10f,pose.lean*.038f);
+                if(!quadruped) sample.scale={headScale,headScale,headScale};
+                turn=turn*XMMatrixRotationRollPitchYaw(pose.pitch*.80f,quadruped?-.51f*std::max(pose.gazeX,0.f):pose.gazeX*.10f,pose.lean*.038f);
             } else if(point.name=="Locks") {
                 // Keep the skirt hem and tail visible under the larger heads.
                 float inv=1.f/headScale;
@@ -399,16 +399,16 @@ struct Renderer::Impl {
                 // Use a point inside the skull. A single eye shifts sideways in
                 // profile and retracts during a blink, carrying its effects away.
                 XMFLOAT3 face;
-                XMStoreFloat3(&face,XMVector3TransformCoord(XMVectorSet(0,kitten?130.f:90.f,36,1),absCam));
+                XMStoreFloat3(&face,XMVector3TransformCoord(XMVectorSet(0,quadruped?130.f:90.f,36,1),absCam));
                 frame.feature.x=shot.width*.5f+face.x*pixels;
                 frame.feature.y=shot.height*.5f-face.y*pixels;
-            } else if(kitten && (point.name=="Pad.R" || point.name=="Pad.L")) {
+            } else if(quadruped && (point.name=="Pad.R" || point.name=="Pad.L")) {
                 if(pose.clip==Clip::Both) {
                     frame.feature.z+=point.x*.5f; frame.feature.w+=point.y*.5f;
                 } else if(point.name==(pose.clip==Clip::Left?"Pad.R":"Pad.L")) {
                     frame.feature.z=point.x; frame.feature.w=point.y;
                 }
-            } else if(!kitten && point.name==(pose.clip==Clip::Left?"Hand.R":"Hand.L")) {
+            } else if(!quadruped && point.name==(pose.clip==Clip::Left?"Hand.R":"Hand.L")) {
                 frame.feature.z=point.x; frame.feature.w=point.y;
             }
             if(point.name=="Hips")
@@ -418,7 +418,7 @@ struct Renderer::Impl {
         // Compute conservative Pass 2 scissor bounds from skinned bone AABBs,
         // outline/keyline radius, ground shadow ellipse, and active clip VFX.
         int maxTexelRadius=0;
-        if(kitten) {
+        if(quadruped) {
             maxTexelRadius=std::max(1,int(std::lround((.024f*shot.size+.18f)*ss)));
         } else if(look==Look::Paper) {
             const int width=std::clamp(int(std::lround((.0045f*shot.size+.225f)*ss)),1,12);
@@ -448,7 +448,7 @@ struct Renderer::Impl {
                    frame.options.z+.39f*shot.size+3.f,frame.playback.z+.07f*shot.size+3.f);
         if(shot.effects) {
             const int id=int(pose.clip);
-            if(kitten) {
+            if(quadruped) {
                 if(id>=7 && id<=9) {
                     const float r=240.f*pixels+3.f;
                     includeBox(frame.feature.z-r,frame.feature.w-r,frame.feature.z+r,frame.feature.w+r);
@@ -524,9 +524,9 @@ struct Renderer::Impl {
         Frame frame{};
         Shot view=shot;
         D3D11_RECT scissor{0,0,shot.width,shot.height};
-        // The kitten is as deep as it is wide. At high pitch the toes
+        // The quadruped is as deep as it is wide. At high pitch the toes
         // project below the floor, so pull back smoothly as the camera tips.
-        if(look==Look::Cat)
+        if(isQuadruped(look))
             view.size*=.95f-.28f*std::abs(std::sin(shot.pitch));
         if(isFlat(look)) {
             if(!flat) flat=std::make_unique<FlatCanvas>(resources,device.Get());
@@ -555,11 +555,11 @@ struct Renderer::Impl {
             ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
             auto& model=ensureModel();
             const UINT stride=40,offset=0;
-            ctx->IASetInputLayout(look==Look::Cat?layoutCat.Get():layout.Get());
+            ctx->IASetInputLayout(isQuadruped(look)?layoutCat.Get():layout.Get());
             ctx->IASetVertexBuffers(0,1,model.vertices.GetAddressOf(),&stride,&offset);
             ctx->IASetIndexBuffer(model.indices.Get(),DXGI_FORMAT_R32_UINT,0);
-            ctx->VSSetShader(look==Look::Cat?skinCat.Get():skin.Get(),nullptr,0);
-            ctx->PSSetShader(look==Look::Cat?paintCat.Get():paint.Get(),nullptr,0);
+            ctx->VSSetShader(isQuadruped(look)?skinCat.Get():skin.Get(),nullptr,0);
+            ctx->PSSetShader(isQuadruped(look)?paintCat.Get():paint.Get(),nullptr,0);
             ctx->DrawIndexed(model.numIndices,0,0);
         }
 
@@ -577,7 +577,7 @@ struct Renderer::Impl {
                 ctx->RSSetState(raster.Get());
             }
             ctx->VSSetShader(canvas.Get(),nullptr,0);
-            ctx->PSSetShader(look==Look::Cat?inkCat.Get():isFlat(look)?inkWhale.Get():inkHuman.Get(),nullptr,0);
+            ctx->PSSetShader(isQuadruped(look)?inkCat.Get():isFlat(look)?inkWhale.Get():inkHuman.Get(),nullptr,0);
             ctx->PSSetSamplers(0,1,depthSampler.GetAddressOf());
             ID3D11ShaderResourceView* tex[]={target.pigment.Get(),target.depthRead.Get()};
             ctx->PSSetShaderResources(0,2,tex);

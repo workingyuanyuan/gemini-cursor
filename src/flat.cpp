@@ -27,7 +27,7 @@ FlatCanvas::~FlatCanvas()=default;
 
 const std::vector<JointPoint>& FlatCanvas::contacts(Look look) const {
     static const std::vector<JointPoint> empty;
-    if(isDragon(look)) return dragon ? dragon->contacts() : empty;
+    if(look==Look::DragonGirl) return dragon ? dragon->contacts() : empty;
     return whale ? whale->contacts() : empty;
 }
 
@@ -67,9 +67,9 @@ void FlatCanvas::draw(Look look,ID3D11RenderTargetView* target,const Pose& pose,
     canvas->PushAxisAlignedClip(D::RectF(0,0,float(shot.width*samples),float(shot.height*samples)),
                                 D2D1_ANTIALIAS_MODE_ALIASED);
     try {
-        if(isDragon(look)) {
-            if(!dragon) dragon=std::make_unique<Dragon>(factory.Get(),canvas.Get(),round.Get());
-            dragon->draw(look,pose,shot,samples);
+        if(look==Look::DragonGirl) {
+            if(!dragon) dragon=std::make_unique<DragonGirl>(factory.Get(),canvas.Get(),round.Get());
+            dragon->draw(pose,shot,samples);
         } else {
             if(!whale) whale=std::make_unique<Whale>(module,factory.Get(),canvas.Get(),round.Get());
             whale->draw(pose,shot,samples);

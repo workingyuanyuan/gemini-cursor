@@ -7,11 +7,20 @@ inline constexpr wchar_t desktopClass[]=L"GeminiCursor.Desktop";
 inline constexpr int openStudioCommand=1001;
 inline constexpr const wchar_t* whaleExpressions[]={L"自信叉腰",L"開心笑臉"};
 
+constexpr const wchar_t* categoryName(Look look) {
+    return isDragon(look)?L"白龍":lookNames[int(look)];
+}
+
 struct Preferences {
     int height=128; // DIPs, available sizes 80, 104, 128, 160, 200
     Look look=Look::Cat;
     bool visible=true, sound=false, hideFullscreen=true;
     bool sunny=false;
+    Look dragonLook=Look::Dragon;
+
+    Look categoryLook(Look category) const {
+        return isDragon(category)?dragonLook:category;
+    }
 };
 
 struct DesktopServices {
