@@ -89,12 +89,13 @@ int run(HINSTANCE module,bool openStudio) {
         studio.update(); pet.refresh();
     };
     auto sound=[&](Clip clip) { if(prefs.sound) chime(module,clip,prefs.look); };
-    if(!studio.init(module,icon,gpu,prefs,changed,sound)) {
+    if(!studio.init(module,icon,gpu,prefs,changed,sound,[&]{ pet.wake(); })) {
         MessageBoxW(nullptr,L"無法啟動 Direct2D 工作室。",appName,MB_ICONERROR);
         return 3;
     }
     DesktopServices services;
     services.draw=[&](Companion& pet,int side,int height,Region bounds) {
+        gpu.setLook(prefs.look);
         const auto* frame=gpu.draw(pet.pose,{side,side,float(height),0,.055f,true,true});
         if(frame && prefs.look==Look::Cat)
             placeStrike(pet,gpu.joints(),float(side),1.f,bounds);
@@ -105,6 +106,7 @@ int run(HINSTANCE module,bool openStudio) {
     services.cue=sound;
     services.changed=changed;
     services.onExit=[]{PostQuitMessage(0);};
+    services.software=[&]{return gpu.software();};
     if(!pet.start(module,icon,prefs,std::move(services))) {
         MessageBoxW(nullptr,L"無法建立桌面角色或接收滑鼠事件。",appName,MB_ICONERROR);
         return 4;

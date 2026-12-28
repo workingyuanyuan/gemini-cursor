@@ -5,6 +5,7 @@
 #include <shellscalingapi.h>
 #include <wtsapi32.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -18,9 +19,26 @@
 
 namespace {
 constexpr UINT trayMessage = WM_APP + 80;
+constexpr UINT wakeMessage = WM_APP + 81;
 constexpr UINT_PTR frameTimer = 1;
 constexpr UINT activeMs = 15;
+constexpr UINT softwareActiveMs = 32;
+constexpr UINT settledIdleMs = 200;
 constexpr int sizes[] = {80, 104, 128, 160, 200};
+
+bool poseEqual(const Pose& a, const Pose& b) {
+    auto same = [](float u, float v) { return std::abs(u - v) <= 5e-5f; };
+    if (a.clip != b.clip || !same(a.phase, b.phase) || !same(a.blend, b.blend) ||
+        !same(a.yaw, b.yaw) || !same(a.pitch, b.pitch) ||
+        !same(a.gazeX, b.gazeX) || !same(a.gazeY, b.gazeY) ||
+        !same(a.lean, b.lean) || !same(a.direction, b.direction))
+        return false;
+    if (a.blend < 1.f || b.blend < 1.f) {
+        if (a.previous != b.previous || !same(a.previousPhase, b.previousPhase))
+            return false;
+    }
+    return true;
+}
 constexpr Look mainLooks[] = {Look::Cat, Look::Whale};
 enum Command : int {
     studio = openStudioCommand, visibility, sound, fullscreen, quit, otherLooks, styleBase = 1010, sizeBase = 1000
@@ -94,6 +112,11 @@ struct Surface {
         return UpdateLayeredWindow(window, nullptr, &dest, &size, dc, &src,
                                    0, &blend, ULW_ALPHA) != FALSE;
     }
+
+    bool move(HWND window, POINT dest) {
+        return UpdateLayeredWindow(window, nullptr, &dest, nullptr, nullptr, nullptr,
+                                   0, nullptr, 0) != FALSE;
+    }
 };
 }
 
@@ -118,6 +141,41 @@ struct Desktop::State {
     HMONITOR monitor = nullptr;
     MONITORINFO area{};
     UINT dpi = 96, interval = 0;
+    struct CatClick {
+        USHORT buttons = 0;
+        float x = 0, y = 0;
+    };
+    std::array<CatClick, 3> catClicks{};
+    size_t catClickHead = 0, catClickCount = 0;
+    double lastDrawAt = -1e9;
+    float rawAccumX = 0, rawAccumY = 0;
+    bool hasRendered = false;
+    Look lastRenderedLook = Look::Count;
+    int lastRenderedSide = 0, lastRenderedHeight = 0;
+    Pose lastRenderedPose{};
+    LONG lastDestX = 0, lastDestY = 0;
+
+    bool isSoftware() const { return service.software && service.software(); }
+    int maxFps() const { return isSoftware() ? 30 : 60; }
+    UINT activeIntervalMs() const { return isSoftware() ? softwareActiveMs : activeMs; }
+    double activeIntervalSec() const { return activeIntervalMs() / 1000.0; }
+
+    void invalidateCache() { hasRendered = false; }
+
+    bool syncRawInput() {
+        if (!hwnd || !prefs) return false;
+        const bool want = prefs->visible;
+        if (want == rawRegistered) return true;
+        if (want) {
+            RAWINPUTDEVICE mouse{1, 2, RIDEV_INPUTSINK, hwnd};
+            rawRegistered = RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) != FALSE;
+            return rawRegistered;
+        }
+        RAWINPUTDEVICE mouse{1, 2, RIDEV_REMOVE, nullptr};
+        if (RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) != FALSE)
+            rawRegistered = false;
+        return !rawRegistered;
+    }
 
     void addTray() {
         nextTray = seconds() + 3;
@@ -129,8 +187,8 @@ struct Desktop::State {
         }
     }
 
-    bool schedule(UINT ms) {
-        if (interval == ms) return true;
+    bool schedule(UINT ms, bool forceReset = false) {
+        if (!forceReset && interval == ms) return true;
         if (!SetTimer(hwnd, frameTimer, ms, nullptr)) return false;
         interval = ms;
         return true;
@@ -142,15 +200,26 @@ struct Desktop::State {
             shown = false;
             follow = Follow{};
         }
+        invalidateCache();
         pending = {};
+        catClickHead = catClickCount = 0;
+        rawAccumX = rawAccumY = 0;
         schedule(ms);
     }
 
     void refresh() {
+        invalidateCache();
         nextCheck = 0;
         if (!prefs->hideFullscreen) hideUntil = 0;
+        if (prefs->look != Look::Cat) catClickHead = catClickCount = 0;
+        syncRawInput();
         if (!prefs->visible || locked) pause(1000);
-        else schedule(activeMs);
+        else schedule(activeIntervalMs());
+    }
+
+    void wake() {
+        if (!hwnd || !prefs || !prefs->visible || locked || shown) return;
+        PostMessageW(hwnd, wakeMessage, 0, 0);
     }
 
     void command(UINT id) {
@@ -234,9 +303,6 @@ struct Desktop::State {
             || packet.header.dwType != RIM_TYPEMOUSE) return;
         const auto& mouse = packet.data.mouse;
         const USHORT buttons = mouse.usButtonFlags;
-        pending.pressLeft |= (buttons & RI_MOUSE_LEFT_BUTTON_DOWN) != 0;
-        pending.pressRight |= (buttons & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0;
-        pending.pressMiddle |= (buttons & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0;
         if (buttons & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL))
             pending.wheel = static_cast<SHORT>(mouse.usButtonData);
         constexpr USHORT pressMask = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
@@ -244,14 +310,48 @@ struct Desktop::State {
         if (prefs->look == Look::Cat && (buttons & pressMask)) {
             // The queued mouse message still has the press position after a cursor flick.
             const DWORD position = GetMessagePos();
-            pending.hasPressPoint = true;
-            pending.pressX = float(GET_X_LPARAM(position));
-            pending.pressY = float(GET_Y_LPARAM(position));
-            tick();
+            const float px = float(GET_X_LPARAM(position));
+            const float py = float(GET_Y_LPARAM(position));
+            if (catClickCount == catClicks.size()) {
+                catClickHead = (catClickHead + 1) % catClicks.size();
+                --catClickCount;
+            }
+            catClicks[(catClickHead + catClickCount) % catClicks.size()] =
+                {USHORT(buttons & pressMask), px, py};
+            ++catClickCount;
+            rawAccumX = rawAccumY = 0;
+            const double now = seconds();
+            if (now - lastDrawAt >= activeIntervalSec()) {
+                tick(true);
+            } else if (interval > activeIntervalMs()) {
+                schedule(activeIntervalMs());
+            }
             return;
         }
-        if (interval > activeMs && (buttons || mouse.lLastX || mouse.lLastY))
-            schedule(activeMs);
+        pending.pressLeft |= (buttons & RI_MOUSE_LEFT_BUTTON_DOWN) != 0;
+        pending.pressRight |= (buttons & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0;
+        pending.pressMiddle |= (buttons & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0;
+        const UINT fastMs = activeIntervalMs();
+        if (interval > fastMs) {
+            if (buttons) {
+                rawAccumX = rawAccumY = 0;
+                schedule(fastMs);
+            } else if (mouse.lLastX || mouse.lLastY) {
+                if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) {
+                    rawAccumX = rawAccumY = 0;
+                    schedule(fastMs);
+                } else {
+                    rawAccumX += float(mouse.lLastX);
+                    rawAccumY += float(mouse.lLastY);
+                    const int height = MulDiv(prefs->height, int(dpi), 96);
+                    const float threshold = std::max(2.f, .018f * float(height));
+                    if (std::hypot(rawAccumX, rawAccumY) >= threshold) {
+                        rawAccumX = rawAccumY = 0;
+                        schedule(fastMs);
+                    }
+                }
+            }
+        }
     }
 
     bool updateMonitor(POINT pos) {
@@ -283,18 +383,27 @@ struct Desktop::State {
         return screenHidden || now < hideUntil;
     }
 
-    void tick() {
+    void tick(bool forceResetTimer = false) {
         const double now = seconds();
+        rawAccumX = rawAccumY = 0;
         if (!trayAdded && now >= nextTray) addTray();
-        if (!prefs->visible || locked) return pause(1000);
+        if (!prefs->visible || locked) {
+            syncRawInput();
+            return pause(1000);
+        }
+        if (!rawRegistered) syncRawInput();
         POINT pos{};
         if (!GetCursorPos(&pos)) return pause(220);
-        POINT target=pos;
-        float tx=pending.pressX, ty=pending.pressY;
-        if (prefs->look==Look::Cat && (follow.contactTarget(now,tx,ty,pending.hasPressPoint) || pending.hasPressPoint))
-            target={std::lround(tx),std::lround(ty)};
+        const bool cat = prefs->look == Look::Cat;
+        if (!cat) catClickHead = catClickCount = 0;
+        POINT target = pos;
+        const bool hasCatClick = cat && catClickCount > 0;
+        float tx = hasCatClick ? catClicks[catClickHead].x : pending.pressX;
+        float ty = hasCatClick ? catClicks[catClickHead].y : pending.pressY;
+        if (cat && (follow.contactTarget(now, tx, ty, hasCatClick) || hasCatClick))
+            target = {std::lround(tx), std::lround(ty)};
         if (!updateMonitor(target) || blocked(now)) return pause(220);
-        if (service.inStudio()) return pause(50);
+        if (service.inStudio()) return pause(250);
 
         Pointer p = std::exchange(pending, Pointer{});
         p.x = float(pos.x);
@@ -313,19 +422,77 @@ struct Desktop::State {
         Region bounds{float(work.left), float(work.top), float(work.right), float(work.bottom)};
         const int height = MulDiv(prefs->height, int(dpi), 96);
         const int side = 2 * ((17 * height + 19) / 20);
-        const bool cat = prefs->look == Look::Cat;
-        Companion pet = follow.tick(now, p, bounds, float(height), prefs->look);
+        Companion pet{};
+        if (cat && catClickCount > 0) {
+            bool entered = false;
+            while (catClickCount > 0) {
+                const CatClick click = catClicks[catClickHead];
+                catClickHead = (catClickHead + 1) % catClicks.size();
+                --catClickCount;
+                Pointer step = p;
+                step.pressLeft = (click.buttons & RI_MOUSE_LEFT_BUTTON_DOWN) != 0;
+                step.pressRight = (click.buttons & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0;
+                step.pressMiddle = (click.buttons & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0;
+                step.hasPressPoint = true;
+                step.pressX = click.x;
+                step.pressY = click.y;
+                pet = follow.tick(now, step, bounds, float(height), prefs->look);
+                entered |= pet.entered;
+                p.wheel = 0;
+            }
+            pet.entered = entered;
+        } else {
+            pet = follow.tick(now, p, bounds, float(height), prefs->look);
+        }
+        const bool resized = surface.side != side;
         if (!surface.resize(side)) return pause(500);
+        if (resized) invalidateCache();
         const bool cue = pet.entered && prefs->sound;
         if (cat && cue) service.cue(pet.pose.clip);
-        const auto* frame = service.draw(pet, side, height, bounds);
-        if (!frame || !surface.present(hwnd, pet, frame)) return pause(500);
+
+        const LONG destX = std::lround(pet.x) - side / 2;
+        const LONG destY = std::lround(pet.y) - side / 2;
+        const bool canSkipDraw = shown && hasRendered &&
+            pet.strikeWeight == 0.f && pet.previousWeight == 0.f &&
+            lastRenderedLook == prefs->look &&
+            lastRenderedSide == side &&
+            lastRenderedHeight == height &&
+            poseEqual(pet.pose, lastRenderedPose);
+        bool fullySkipped = false;
+        if (canSkipDraw) {
+            if (destX != lastDestX || destY != lastDestY) {
+                if (!surface.move(hwnd, POINT{destX, destY})) return pause(500);
+                lastDestX = destX;
+                lastDestY = destY;
+            } else {
+                fullySkipped = true;
+            }
+        } else {
+            const auto* frame = service.draw(pet, side, height, bounds);
+            if (!frame || !surface.present(hwnd, pet, frame)) return pause(500);
+            hasRendered = true;
+            lastRenderedLook = prefs->look;
+            lastRenderedSide = side;
+            lastRenderedHeight = height;
+            lastRenderedPose = pet.pose;
+            lastDestX = std::lround(pet.x) - side / 2;
+            lastDestY = std::lround(pet.y) - side / 2;
+            lastDrawAt = seconds();
+        }
         if (!shown) {
             shown = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                                  SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) != FALSE;
         }
         if (!cat && cue) service.cue(pet.pose.clip);
-        schedule(UINT(1000 / std::clamp(pet.fps, 1, 60) - 1));
+        const bool settled = fullySkipped &&
+            pet.pose.blend >= 1.f &&
+            (pet.pose.clip == Clip::Sit || pet.pose.clip == Clip::Doze) &&
+            pet.pose.phase >= 1.f &&
+            prefs->look != Look::Whale;
+        const UINT nextMs = settled
+            ? settledIdleMs
+            : UINT(1000 / std::clamp(pet.fps, 1, maxFps()) - 1);
+        schedule(nextMs, forceResetTimer);
     }
 
     static LRESULT CALLBACK dispatch(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
@@ -380,6 +547,10 @@ struct Desktop::State {
             self->monitor = nullptr;
             self->refresh();
             return 0;
+        case wakeMessage:
+            if (!self->shown && self->prefs->visible && !self->locked)
+                self->tick(true);
+            return 0;
         case trayMessage:
             switch (LOWORD(lp)) {
             case WM_LBUTTONDBLCLK:
@@ -398,6 +569,7 @@ struct Desktop::State {
             return 0;
         default:
             if (msg && msg == self->taskbarCreated) {
+                self->invalidateCache();
                 self->addTray();
                 return 0;
             }
@@ -422,13 +594,11 @@ bool Desktop::start(HINSTANCE instance, HICON icon, Preferences& prefs, DesktopS
                         WS_EX_NOACTIVATE | WS_EX_TOPMOST;
     HWND window = CreateWindowExW(style, desktopClass, L"Gemini cursor", WS_POPUP,
                                   0, 0, 1, 1, nullptr, nullptr, instance, state);
-    if (!window || !state->schedule(activeMs)) {
+    if (!window || !state->schedule(state->activeIntervalMs())) {
         stop();
         return false;
     }
-    RAWINPUTDEVICE mouse{1, 2, RIDEV_INPUTSINK, window};
-    state->rawRegistered = RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) != FALSE;
-    if (!state->rawRegistered) {
+    if (prefs.visible && !state->syncRawInput()) {
         stop();
         return false;
     }
@@ -447,6 +617,10 @@ bool Desktop::start(HINSTANCE instance, HICON icon, Preferences& prefs, DesktopS
 
 void Desktop::refresh() {
     if (state) state->refresh();
+}
+
+void Desktop::wake() {
+    if (state) state->wake();
 }
 
 HWND Desktop::window() const {
