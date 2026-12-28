@@ -46,6 +46,6 @@ if "%~1"=="showcase" (
 ) else if "%~1"=="render" (
   cl %CFLAGS% ..\tests\render.cpp %RENDER% /Fe:render.exe /link /incremental:no || exit /b 1
 ) else (
-  cl %CFLAGS% ..\src\main.cpp ..\src\desktop.cpp ..\src\studio.cpp ..\src\drawing.cpp %RENDER% /Fe:..\dist\GeminiCursor.exe /link /machine:x64 /subsystem:windows /incremental:no || exit /b 1
+  cl %CFLAGS% ..\src\main.cpp ..\src\desktop.cpp ..\src\studio.cpp ..\src\drawing.cpp %RENDER% /Fe:..\dist\GeminiCursor.exe /link /machine:x64 /subsystem:windows /incremental:no delayimp.lib /DELAYLOAD:d2d1.dll /DELAYLOAD:DWrite.dll /DELAYLOAD:dwmapi.dll /DELAYLOAD:comdlg32.dll /DELAYLOAD:winmm.dll /DELAYLOAD:d3d11.dll || exit /b 1
 )
 exit /b 0

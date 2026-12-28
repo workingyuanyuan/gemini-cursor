@@ -18,6 +18,7 @@ public:
     ~Renderer();
     bool init(HINSTANCE instance,bool forceSoftware=false);
     const uint8_t* draw(const Pose& pose, const Shot& view);
+    bool exportSheet(const wchar_t* path, const Pose* poses, int count, int columns, const Shot& view);
     const std::vector<JointPoint>& joints() const;
     const std::wstring& error() const;
     bool software() const;
