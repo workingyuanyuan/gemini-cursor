@@ -45,6 +45,7 @@ enum Command : int {
     studio = openStudioCommand, visibility, sound, fullscreen, quit, otherLooks,
     confidentWhale, sunnyWhale, styleBase = 1010, sizeBase = 1000
 };
+static_assert(sunnyWhale < styleBase && styleBase + lookCount <= sizeBase + sizes[0]);
 
 double seconds() {
     using namespace std::chrono;
@@ -286,6 +287,8 @@ struct Desktop::State {
             AppendMenuW(looks, flag(prefs->look == Look::Whale && prefs->sunny == (variant!=0)),
                         confidentWhale + variant, label.c_str());
         }
+        for (Look look : {Look::DragonGirl, Look::Dragon})
+            AppendMenuW(looks, flag(prefs->look == look), styleBase + int(look), lookNames[int(look)]);
         // A native cascading submenu opens on hover. Wait for explicit activation instead.
         AppendMenuW(looks,flag(int(prefs->look)<humanLookCount),otherLooks,L"其他…");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(looks), L"角色風格(&L)");
@@ -512,7 +515,7 @@ struct Desktop::State {
             pet.pose.blend >= 1.f &&
             (pet.pose.clip == Clip::Sit || pet.pose.clip == Clip::Doze) &&
             pet.pose.phase >= 1.f &&
-            prefs->look != Look::Whale;
+            !isFlat(prefs->look);
         const UINT nextMs = settled
             ? settledIdleMs
             : UINT(1000 / std::clamp(pet.fps, 1, maxFps()) - 1);
@@ -539,8 +542,10 @@ struct Desktop::State {
         case WM_MENUSELECT:
             // Save the row before the first menu closes, including for keyboard users.
             if(self->menuOpen && LOWORD(wp)==otherLooks && lp) {
+                auto menu=reinterpret_cast<HMENU>(lp);
                 RECT row{};
-                if(GetMenuItemRect(nullptr,reinterpret_cast<HMENU>(lp),1+ARRAYSIZE(whaleExpressions),&row))
+                const int last=GetMenuItemCount(menu)-1;
+                if(last>=0 && GetMenuItemRect(nullptr,menu,UINT(last),&row))
                     self->otherAnchor={row.left,row.top};
             }
             break;

@@ -270,11 +270,6 @@ Action motion(const Pose& pose) {
     return b;
 }
 
-struct TargetSlot {
-    ComPtr<ID3D11RenderTargetView> view;
-    ComPtr<ID2D1Bitmap1> bitmap;
-};
-
 struct DynamicArmSlot {
     Point elbow{}, hand{};
     bool hasSleeve=false;
@@ -348,10 +343,6 @@ struct Whale::Cache {
 
     // Last-used dynamic arm geometry per side (eliminates churn on Wait / plateaus / paused Studio).
     std::array<DynamicArmSlot,2> dynArm{};
-
-    // Cached D2D1 surface wrappers for the renderer's pooled targets, one per slot.
-    std::array<TargetSlot,Renderer::TargetSlotCount> targets{};
-    size_t nextSlot=0;
 
     Cache(ID2D1Factory* factory,ID2D1DeviceContext* dc) {
         auto solid=[&](BrushId id,unsigned rgb,float opacity=1.f) {
@@ -636,33 +627,6 @@ struct Whale::Cache {
                {1285,521},{1406,530},{1411,689}});
         dozeBodyLayer=closed({{744,31},{1374,31},{1374,487},{1275,508},{1275,527},{1266,557},{1278,580},
                {1278,609},{1258,627},{1241,636},{1246,653},{1223,700},{744,720}});
-    }
-
-    ID2D1Bitmap1* targetFor(ID2D1DeviceContext* canvas,ID3D11RenderTargetView* target) {
-        for(auto& slot:targets) {
-            if(slot.view.Get()==target) return slot.bitmap.Get();
-        }
-        ComPtr<ID3D11Resource> pixels;
-        target->GetResource(&pixels);
-        ComPtr<IDXGISurface> surface;
-        check(pixels.As(&surface),"Whale surface");
-        auto props=D::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                                      D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
-        ComPtr<ID2D1Bitmap1> output;
-        check(canvas->CreateBitmapFromDxgiSurface(surface.Get(),&props,&output),"Whale target");
-        auto& slot=targets[nextSlot];
-        nextSlot=(nextSlot+1)%targets.size();
-        slot.view=target;
-        slot.bitmap=output;
-        return slot.bitmap.Get();
-    }
-
-    void clearTargets() {
-        for(auto& slot:targets) {
-            slot.bitmap.Reset();
-            slot.view.Reset();
-        }
-        nextSlot=0;
     }
 
     void drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1BitmapBrush* art,
@@ -1249,16 +1213,8 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
     g.actor(pose,scene,effects);
 }
 
-Whale::Whale(HINSTANCE module,ID3D11Device* device) {
-    ComPtr<IDXGIDevice> dxgi;
-    check(device->QueryInterface(IID_PPV_ARGS(&dxgi)),"Whale DXGI");
-    check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory.GetAddressOf()),"Whale factory");
-    check(factory->CreateDevice(dxgi.Get(),&drawing),"Whale Direct2D");
-    check(drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&canvas),"Whale canvas");
-    auto stroke=D::StrokeStyleProperties();
-    stroke.startCap=stroke.endCap=D2D1_CAP_STYLE_ROUND;
-    stroke.lineJoin=D2D1_LINE_JOIN_ROUND;
-    check(factory->CreateStrokeStyle(stroke,nullptr,0,round.GetAddressOf()),"Whale stroke");
+Whale::Whale(HINSTANCE module,ID2D1Factory* factory,ID2D1DeviceContext* canvas,ID2D1StrokeStyle* round)
+    : factory_(factory), canvas_(canvas), round_(round) {
     ComPtr<IWICImagingFactory> wic;
     check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)),"Whale WIC");
     auto load=[&](int id,Bitmap& bitmap,UINT width,UINT height) {
@@ -1306,7 +1262,7 @@ Whale::Whale(HINSTANCE module,ID3D11Device* device) {
     check(canvas->CreateGradientStopCollection(colors,ARRAYSIZE(colors),&ramp),"Whale colors");
     check(canvas->CreateLinearGradientBrush(D::LinearGradientBrushProperties({0,558},{0,1049}),
                                            ramp.Get(),&locks),"Whale hair");
-    cache=std::make_unique<Cache>(factory.Get(),canvas.Get());
+    cache=std::make_unique<Cache>(factory,canvas);
     check(canvas->CreateBitmapBrush(turn.Get(),&cache->travelArt),"Whale travel layers");
 }
 
@@ -1314,38 +1270,14 @@ Whale::~Whale()=default;
 
 const std::vector<JointPoint>& Whale::contacts() const { return cache->contacts; }
 
-void Whale::releaseTargets() {
-    if(cache) cache->clearTargets();
-}
-
-void Whale::draw(ID3D11RenderTargetView* target,const Pose& pose,const Shot& shot,int samples) {
-    auto* output=cache->targetFor(canvas.Get(),target);
-    canvas->SetTarget(output);
-    canvas->BeginDraw();
-    canvas->SetTransform(Matrix::Identity());
-    canvas->Clear(D::ColorF(0,0.f));
-    canvas->PushAxisAlignedClip(D::RectF(0,0,float(shot.width*samples),float(shot.height*samples)),
-                                D2D1_ANTIALIAS_MODE_ALIASED);
+void Whale::draw(const Pose& pose,const Shot& shot,int samples) {
     float ratio=samples*shot.size/1188.f;
     auto scene=move(-625,-637)*Matrix::Scale(ratio,ratio)*move(.5f*shot.width*samples,.5f*shot.height*samples);
-    try {
-        cache->contacts.clear();
-        cache->drawActor(canvas.Get(),factory.Get(),illustration.Get(),round.Get(),
-                         repose.Get(),turn.Get(),locks.Get(),pose,scene,shot.effects);
-        for(auto& point:cache->contacts) {
-            point.x/=samples;
-            point.y/=samples;
-        }
-    } catch(...) {
-        canvas->PopAxisAlignedClip();
-        canvas->EndDraw();
-        canvas->SetTarget(nullptr);
-        cache->clearTargets();
-        throw;
+    cache->contacts.clear();
+    cache->drawActor(canvas_,factory_,illustration.Get(),round_,
+                     repose.Get(),turn.Get(),locks.Get(),pose,scene,shot.effects);
+    for(auto& point:cache->contacts) {
+        point.x/=samples;
+        point.y/=samples;
     }
-    canvas->PopAxisAlignedClip();
-    auto result=canvas->EndDraw();
-    canvas->SetTarget(nullptr);
-    if(FAILED(result)) cache->clearTargets();
-    check(result,"Whale draw");
 }

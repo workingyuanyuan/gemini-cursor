@@ -35,7 +35,7 @@ float smoothStep(double progress) {
 
 float phaseAt(Clip clip, double age, Look look) {
     const double phase=age/info(clip).seconds;
-    if (look==Look::Whale && restIntro(clip)>0 && phase>=1) {
+    if (isFlat(look) && restIntro(clip)>0 && phase>=1) {
         const double start=restIntro(clip);
         return static_cast<float>(start+std::fmod(phase-1.,1.-start));
     }
@@ -120,7 +120,7 @@ void Follow::queue(Clip clip, double now, float direction) {
     if (look_==Look::Cat)
         pendingCount_=0;
     // A burst of taps should end with one cheer, not a backlog of cheers.
-    if (look_==Look::Whale && clip==Clip::Meow && pendingCount_ && pending_[pendingCount_-1].clip==clip) {
+    if (isFlat(look_) && clip==Clip::Meow && pendingCount_ && pending_[pendingCount_-1].clip==clip) {
         pending_[pendingCount_-1].at=now;
         return;
     }
@@ -204,7 +204,7 @@ void Follow::enter(Clip clip, double now, float direction) {
     previousAt_=clipAt_-phaseOffset_;
     pose.previousPhase=phaseAt(pose.previous, now-previousAt_, look_);
     // Carry the gait cycle across speed changes while starting a fresh blend.
-    phaseOffset_=look_==Look::Whale && travelClip(pose.previous) && travelClip(clip)
+    phaseOffset_=isFlat(look_) && travelClip(pose.previous) && travelClip(clip)
         ? static_cast<double>(pose.previousPhase)*info(clip).seconds : 0;
     clipAt_=now;
     pose.clip=clip;
@@ -382,7 +382,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         clickRecorded_=false;
         if (!aimed)
             discardLeft(leftDownAt_);
-        if (look==Look::Whale && pendingCount_ && pending_[pendingCount_-1].clip==Clip::Meow)
+        if (isFlat(look) && pendingCount_ && pending_[pendingCount_-1].clip==Clip::Meow)
             --pendingCount_;
     }
     if (!p.left)
@@ -405,12 +405,12 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     const float speed=std::hypot(velocity_.x, velocity_.y);
     // Walk even on a slow, deliberate move. Keep stepping as the follower
     // coasts to a stop, but never turn idle cursor noise into a new gait.
-    const bool whaleMoving=look==Look::Whale && !snap &&
+    const bool flatMoving=isFlat(look) && !snap &&
         ((now-movedAt_<=.10 && speed>.065f*height) ||
          (gait_!=Clip::Idle && (now-movedAt_<.08 || std::hypot(travel_.x,travel_.y)>.065f)));
     if (speed>(gait_==Clip::Run ? 1.85f : 2.80f)*height)
         gait_=Clip::Run;
-    else if (speed>(gait_==Clip::Idle ? .29f : .16f)*height || whaleMoving)
+    else if (speed>(gait_==Clip::Idle ? .29f : .16f)*height || flatMoving)
         gait_=Clip::Walk;
     else
         gait_=Clip::Idle;
@@ -434,7 +434,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     } else if (!oneShot(pose.clip) || age>=info(pose.clip).seconds || doubleClick ||
                (!aimed && dragStarted && pose.clip==Clip::Left) ||
                (striking && age>=strikeRelease &&
-                (dragging_ || pendingCount_>0 || (look==Look::Whale && gait_!=Clip::Idle)))) {
+                (dragging_ || pendingCount_>0 || (isFlat(look) && gait_!=Clip::Idle)))) {
         const auto end=pending_.begin()+pendingCount_;
         pendingCount_=static_cast<std::size_t>(std::remove_if(pending_.begin(), end,
             [now, cat](const Gesture& gesture) { return now-gesture.at>(cat ? .35 : 2.65); })-pending_.begin());
@@ -490,10 +490,10 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     const int preferY=cat ? -1 :
         (speedY>1.20f*height && speedY>=.90f*speedX ? (velocity_.y>0 ? -1 : 1) : 0);
     // Don't cross the pointer on every reversal. The resulting short detour would
-    // make the whale turn twice. Still switch sides when running out of room.
-    const int sideX=horizontal_.choose(now, target.x-range.left, range.right-target.x, offsetX, height, look==Look::Whale?0:preferX);
-    const int sideY=vertical_.choose(now, target.y-range.top, range.bottom-target.y, offsetY, height, look==Look::Whale?0:preferY);
-    if (look==Look::Whale && activeStrike && companion_.entered)
+    // make a 2D character turn twice. Still switch sides when running out of room.
+    const int sideX=horizontal_.choose(now, target.x-range.left, range.right-target.x, offsetX, height, isFlat(look)?0:preferX);
+    const int sideY=vertical_.choose(now, target.y-range.top, range.bottom-target.y, offsetY, height, isFlat(look)?0:preferY);
+    if (isFlat(look) && activeStrike && companion_.entered)
         pose.strikeSide=-sideX;
     float goalX=std::clamp(target.x+(sideX>0 ? offsetX : -offsetX), range.left, range.right);
     float goalY=std::clamp(target.y+(sideY>0 ? offsetY : -offsetY), range.top, range.bottom);
@@ -516,7 +516,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     companion_.y=std::clamp(companion_.y+(goalY-companion_.y)*follow, range.top, range.bottom);
     clearPointer(companion_.x, companion_.y, pointer.x, pointer.y, goalX, goalY, range, height);
     // Offsets and pointer clearance can send the companion against the pointer's direction.
-    if (look_==Look::Whale)
+    if (isFlat(look_))
         faceTravel({companion_.x-oldPosition.x, companion_.y-oldPosition.y}, elapsed, height, snap);
 
     const float attention=pose.clip==Clip::Sleep ? .12f : pose.clip==Clip::Doze ? .45f : 1.f;

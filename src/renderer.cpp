@@ -1,7 +1,7 @@
 #include "renderer.h"
 #include "export.h"
 #include "resource.h"
-#include "whale.h"
+#include "flat.h"
 #include <d3d11.h>
 #include <dxgi1_3.h>
 #include <DirectXMath.h>
@@ -215,11 +215,12 @@ struct Renderer::Impl {
         std::vector<JointPoint> projected;
     } human,cat;
     HINSTANCE resources=nullptr;
-    std::unique_ptr<Whale> whale;
+    std::unique_ptr<FlatCanvas> flat;
     Model& current() { return look==Look::Cat ? cat : human; }
     std::wstring message;
     bool warp=false, ready=false;
     Look look=Look::Mist;
+    Look contactLook=Look::Count;
 
     void createBuffer(UINT bytes,UINT bind,const void* data,ID3D11Buffer** b) {
         D3D11_BUFFER_DESC desc{};
@@ -504,8 +505,8 @@ struct Renderer::Impl {
             reqH=std::max(256,bucket128(shot.height));
         }
         const bool exact=isExact(slot);
-        // The whale wraps these textures. Drop its references before replacing them.
-        if(whale && target.replacesAa(reqW*ss,reqH*ss,exact)) whale->releaseTargets();
+        // The D2D canvas wraps these textures. Drop its references before replacing them.
+        if(flat && target.replacesAa(reqW*ss,reqH*ss,exact)) flat->releaseTargets();
         target.ensureGpu(device.Get(),reqW,reqH,reqW*ss,reqH*ss,exact);
         return target;
     }
@@ -527,9 +528,10 @@ struct Renderer::Impl {
         // project below the floor, so pull back smoothly as the camera tips.
         if(look==Look::Cat)
             view.size*=.95f-.28f*std::abs(std::sin(shot.pitch));
-        if(look==Look::Whale) {
-            if(!whale) whale=std::make_unique<Whale>(resources,device.Get());
-            whale->draw(target.albedo.Get(),pose,shot,ss);
+        if(isFlat(look)) {
+            if(!flat) flat=std::make_unique<FlatCanvas>(resources,device.Get());
+            flat->draw(look,target.albedo.Get(),pose,shot,ss);
+            contactLook=look;
             frame.size={float(shot.width),float(shot.height),shot.size,float(ss)};
             frame.playback={float(int(pose.clip)),pose.phase,shot.height*.5f+shot.size*.495f,1.f};
             frame.options={float(shot.sticker),float(shot.effects),shot.width*.5f,float(int(look))};
@@ -547,7 +549,7 @@ struct Renderer::Impl {
         D3D11_VIEWPORT vp{0,0,float(shot.width*ss),float(shot.height*ss),0,1};
         ctx->RSSetViewports(1,&vp);
         const float clear[4]={};
-        if(look!=Look::Whale) {
+        if(!isFlat(look)) {
             ctx->ClearRenderTargetView(target.albedo.Get(),clear);
             ctx->ClearDepthStencilView(target.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
             ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
@@ -568,14 +570,14 @@ struct Renderer::Impl {
             ctx->OMSetRenderTargets(1,target.output.GetAddressOf(),nullptr);
             vp.Width=float(shot.width); vp.Height=float(shot.height);
             ctx->RSSetViewports(1,&vp);
-            if(look!=Look::Whale) {
+            if(!isFlat(look)) {
                 ctx->RSSetState(rasterScissor.Get());
                 ctx->RSSetScissorRects(1,&scissor);
             } else {
                 ctx->RSSetState(raster.Get());
             }
             ctx->VSSetShader(canvas.Get(),nullptr,0);
-            ctx->PSSetShader(look==Look::Cat?inkCat.Get():look==Look::Whale?inkWhale.Get():inkHuman.Get(),nullptr,0);
+            ctx->PSSetShader(look==Look::Cat?inkCat.Get():isFlat(look)?inkWhale.Get():inkHuman.Get(),nullptr,0);
             ctx->PSSetSamplers(0,1,depthSampler.GetAddressOf());
             ID3D11ShaderResourceView* tex[]={target.pigment.Get(),target.depthRead.Get()};
             ctx->PSSetShaderResources(0,2,tex);
@@ -809,19 +811,22 @@ bool Renderer::recover() {
 }
 const std::vector<JointPoint>& Renderer::joints() const {
     static const std::vector<JointPoint> none;
-    if(self->look==Look::Whale) return self->whale ? self->whale->contacts() : none;
+    if(isFlat(self->look)) return self->contactLook==self->look ? self->flat->contacts(self->look) : none;
     return self->current().projected;
 }
 const std::wstring& Renderer::error() const { return self->message; }
 bool Renderer::software() const { return self->warp; }
 
-void Renderer::setLook(Look style) { self->look=style; }
+void Renderer::setLook(Look style) {
+    if(self->look!=style) self->contactLook=Look::Count;
+    self->look=style;
+}
 void Renderer::releaseExportTarget() {
-    if(self->whale) self->whale->releaseTargets();
+    if(self->flat) self->flat->releaseTargets();
     self->targets[ExportSlot]=Target{};
 }
 void Renderer::releaseStudioTargets() {
-    if(self->whale) self->whale->releaseTargets();
+    if(self->flat) self->flat->releaseTargets();
     self->targets[StudioStageSlot]=Target{};
     self->targets[StudioPreviewSlot]=Target{};
     self->targets[ExportSlot]=Target{};

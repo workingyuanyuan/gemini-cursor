@@ -1,6 +1,6 @@
 # Gemini cursor
 
-讓桌面角色跟著滑鼠移動。預設的 **星萌貓** 會伸爪拍向點擊處。**大肥魚** 是以 DeepSeek 動漫形象設計的 2D 同人角色，會歪頭看著游標、拍出水花、追泡泡，累了就捲起鯨尾睡覺。另有四款 Gemini 人形可選。互動方式參考 [Cat Cursor](https://cat-cursor-xi.vercel.app/)。
+讓桌面角色跟著滑鼠移動。預設的 **星萌貓** 會伸爪拍向點擊處。**大肥魚** 是以 DeepSeek 動漫形象設計的 2D 同人角色，會歪頭看著游標、拍出水花、追泡泡，累了就捲起鯨尾睡覺。**白龍** 能在人形和龍形之間切換，會用手或前爪拍出星光。另有四款 Gemini 人形可選。互動方式參考 [Cat Cursor](https://cat-cursor-xi.vercel.app/)。
 
 [看大肥魚的 16 組動作](docs/DeepSeek.mp4)　·　[看星萌貓的拍擊和慢動作](docs/GeminiCat.mp4)
 
@@ -15,6 +15,14 @@
 選好大肥魚後，在預覽區上方的「表情」切換 **自信叉腰**（預設）或 **開心笑臉**。笑臉版待機時會張嘴笑，雙手收在胸前。也可以從系統匣的「角色風格」直接選擇。程式會記住選擇，桌面、試玩和匯出的 PNG 都會套用同一款表情。
 
 ![工作室中的大肥魚選用開心笑臉](docs/Studio.png)
+
+### 白龍的兩種形態
+
+在工作室按 **7** 選擇白龍人形，按 **8** 換成小白龍。選到白龍後，動作圖鑑和游標試玩的預覽區上方都會顯示「形態」，可直接點選 **人形** 或 **龍形**。在桌面上也能從系統匣的「角色風格」切換。程式會記住上次選擇，匯出也會使用目前的形態。
+
+兩種形態都有 16 組動作。左鍵拍出星光，右鍵眨眼重拍，中鍵展翼躍起。連按兩下左鍵會連拍後歡呼，按住拖曳會追星。移動時會踏步、拍翅和甩尾，向上走時能看到背影。靜置後會坐下、打盹和熟睡。
+
+![白龍的形態切換與動作圖鑑](docs/WhiteDragon.png)
 
 ### 大肥魚的互動
 
@@ -34,7 +42,7 @@
 ### 其他角色和工作室操作
 
 <details>
-<summary>六款造型與尺寸對照</summary>
+<summary>八款造型與尺寸對照</summary>
 
 | 其他選單內的按鍵 | 風格 | 特徵 |
 | --- | --- | --- |
@@ -43,7 +51,7 @@
 | 3 | 星彩動畫 | 明暗分層、彩色高光與細描邊 |
 | 4 | 平塗貼紙 | 大頭小身、平塗色塊與白色外框 |
 
-![大肥魚、星萌貓與四款人形的小尺寸對照](docs/Looks.png)
+![星萌貓、大肥魚、白龍兩種形態與四款 Gemini 人形的小尺寸對照](docs/Looks.png)
 
 </details>
 
@@ -54,6 +62,8 @@
 所有手勢、鍵盤操作和移除方式見 [使用說明](docs/Guide.txt)。支援 `GeminiCursor.exe --studio` 及 `GeminiCursor.exe --exit`。只有偏好設定會寫入 `%LOCALAPPDATA%\Gemini cursor\preferences.ini`。滑鼠輸入只用於即時動作，不寫入檔案。
 
 ## 造型與動作
+
+白龍依照 [Q 版人形](art/WhiteDragon-2D-chibi.png)與[小白龍](art/WhiteDragon-chibi.png)設計稿，以 [Direct2D 向量圖形](src/dragon.cpp)繪製。兩種形態共用彎角、呆毛、紫眼和單側編結，手腳、翅膀與尾巴各自活動。桌面與試玩使用畫面上的手心或爪心對準按下的位置。
 
 大肥魚參考使用者提供的 ZipZipPipe 系列立繪與表情貼圖，保留鉤形呆毛、橫伸的鰭耳、藍色蝴蝶結、漸層髮尾及雙葉鯨尾。用 ImageGen 製作[正面原畫](art/DeepSeek.png)、[轉身](art/DeepSeek-turn.png)和[休息](art/DeepSeek-rest.png)，並保存[繪圖提示詞](art/deepseek-prompts.txt)。[2D 繪製程式](src/whale.cpp) 以 Direct2D 分層繪製，依照動作控制關節、視線、表情、頭髮和尾巴。坐姿、睡姿和轉身使用獨立畫格。歡呼的水泡聲以 Sound 生成。
 
@@ -76,7 +86,7 @@ tools\compile.cmd test
 tools\compile.cmd smoke
 ```
 
-產物是 `dist\GeminiCursor.exe`。smoke 測試會短暫啟動程式和工作室，執行前先結束其他 Gemini cursor 實例。若已存在設定資料夾，測試略過會寫入偏好的案例。Windows 回報使用者不在場時，測試檢查桌寵隱藏狀態，略過可見視窗尺寸檢查。
+產物是 `dist\GeminiCursor.exe`。smoke 測試會短暫啟動程式和工作室，執行前先結束其他 Gemini cursor 實例。測試會在暫存資料夾驗證設定的儲存與重新載入，不影響平常使用的偏好設定。Windows 回報使用者不在場時，測試檢查桌寵隱藏狀態，略過可見視窗尺寸檢查。
 
 使用 WSL 時可將原始碼留在 Linux，由同機 Windows 編譯。建置目錄預設在 `C:\tmp\GeminiCursor-build`，可用 `GEMINI_STAGE` 改為另一個 Windows 掛載目錄。可用 `PYTHON` 指定已裝好依賴的直譯器。
 
@@ -98,6 +108,6 @@ tools/showcase.sh
 .venv/bin/python tools/package.py
 ```
 
-`tools/looks.sh` 會建置渲染測試並生成六款造型的對照素材。渲染測試會檢查各動作在不同視角的留白、透明通道與像素預乘，並用五種高度和三種 DPI 測量拍擊落點。 `tools/win.sh looks` 會使用同一份 HLSL 產生頂點顏色，將四個 GLB 寫入 `dist/looks`。Blender 腳本會重新開啟專案並比對蒙皮和每段動作。示範影片需要 FFmpeg，游標路徑使用固定的測試資料。打包腳本只寫入本機 `dist`。
+`tools/looks.sh` 會建置渲染測試並生成八款造型的對照素材。渲染測試會檢查各動作在不同視角的留白、透明通道與像素預乘，並用五種高度和三種 DPI 測量拍擊落點。 `tools/win.sh looks` 會使用同一份 HLSL 產生頂點顏色，將四個 GLB 寫入 `dist/looks`。Blender 腳本會重新開啟專案並比對蒙皮和每段動作。示範影片需要 FFmpeg，游標路徑使用固定的測試資料。打包腳本只寫入本機 `dist`。
 
 `tools/whale_preview.py` 使用 `render.exe` 和 `studio-test.exe` 產生示範短片和 `dist/DeepSeek-2D.zip`。字幕取用 Windows 的微軟正黑體與 Segoe UI。素材包包含每個動作的透明單格和序列圖，附上影格數與播放方式。

@@ -3,17 +3,16 @@
 #include "desktop.h"
 #include "resource.h"
 #include <windows.h>
-#include <shlobj.h>
 #include <shellapi.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #pragma comment(lib, "user32")
 #pragma comment(lib, "shell32")
-#pragma comment(lib, "ole32")
 
 namespace {
 void check(bool condition,const char* message) {
@@ -108,25 +107,32 @@ void checkResources(const wchar_t* exe) {
 }
 
 struct TestSettings {
-    std::wstring dir,file;
-    bool owned=false;
+    std::wstring root,dir,file;
     TestSettings() {
-        PWSTR root=nullptr;
-        check(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&root)),"Find local app data");
-        dir=std::wstring(root)+L"\\Gemini cursor";
+        wchar_t temp[MAX_PATH]{};
+        const DWORD length=GetTempPathW(ARRAYSIZE(temp),temp);
+        check(length>0 && length<ARRAYSIZE(temp),"Find temporary directory");
+        root=std::wstring(temp,length)+L"GeminiCursorSmoke-"+std::to_wstring(GetCurrentProcessId())+
+             L"-"+std::to_wstring(GetTickCount64());
+        dir=root+L"\\Gemini cursor";
         file=dir+L"\\preferences.ini";
-        CoTaskMemFree(root);
-        // Only test persistence if this harness created the directory.
-        owned=CreateDirectoryW(dir.c_str(),nullptr)!=FALSE;
+        check(CreateDirectoryW(root.c_str(),nullptr)!=FALSE,"Create isolated settings directory");
+        // This process and the app instances it starts inherit the temporary path.
+        if(!SetEnvironmentVariableW(L"LOCALAPPDATA",root.c_str())) {
+            RemoveDirectoryW(root.c_str());
+            throw std::runtime_error("Set isolated local app data path");
+        }
     }
     ~TestSettings() {
-        if(owned) { DeleteFileW(file.c_str());RemoveDirectoryW(dir.c_str()); }
+        DeleteFileW(file.c_str());
+        RemoveDirectoryW(dir.c_str());
+        RemoveDirectoryW(root.c_str());
     }
     int read(const wchar_t* key) const {
         return int(GetPrivateProfileIntW(L"Desktop",key,-1,file.c_str()));
     }
     void write(const wchar_t* key,const wchar_t* value) const {
-        check(owned && WritePrivateProfileStringW(L"Desktop",key,value,file.c_str())!=FALSE,
+        check(WritePrivateProfileStringW(L"Desktop",key,value,file.c_str())!=FALSE,
               "Write smoke-test preference");
     }
 };
@@ -161,7 +167,7 @@ void smoke(const wchar_t* exe) {
     bool trayReported=SUCCEEDED(Shell_NotifyIconGetRect(&nid,&tray));
     printf("Desktop PID %lu / DPI %u / square %d / HTTRANSPARENT / tray %s\n",
         app.pi.dwProcessId,GetDpiForWindow(pet),side(pet),trayReported?"reported":"unreported");
-    if(prefs.owned) {
+    {
         for(int height:{80,104,128,160,200,128}) {
             send(pet,WM_COMMAND,1000+height);
             if(!inactive)
@@ -184,7 +190,7 @@ void smoke(const wchar_t* exe) {
         send(pet,WM_COMMAND,1007);
         check(prefs.read(L"WhaleSunny")==0,"Confident pose from tray");
         printf("5 size preferences / %d tray styles / settings saved\n",lookCount);
-    } else printf("Existing settings directory: skipped settings edits\n");
+    }
     auto open=[&]() {
         Process other(exe,L"--studio");
         check(other.finished(4000),"Single-instance forwarding");
@@ -194,7 +200,7 @@ void smoke(const wchar_t* exe) {
         return studio;
     };
     HWND studio=open();
-    if(prefs.owned) {
+    {
         auto checkLook=[&](Look expect,const char* message) {
             check(prefs.read(L"Style")==int(expect),message);
         };
@@ -205,7 +211,7 @@ void smoke(const wchar_t* exe) {
             }
         };
         auto openLookMenu=[&] { clickStudio(studio,282,31); };
-        auto openOther=[&] { clickStudio(studio,304,204); };
+        auto openOther=[&] { clickStudio(studio,304,316); };
         checkHumanKeysIgnored(Look::Whale,"Studio style shortcuts with menu closed");
         send(studio,WM_KEYDOWN,'5');
         checkLook(Look::Cat,"Studio Cat shortcut with menu closed");
@@ -237,8 +243,7 @@ void smoke(const wchar_t* exe) {
         checkLook(Look::Whale,"Studio Whale shortcut in first-level menu");
 
         openLookMenu();
-        send(studio,WM_KEYDOWN,VK_TAB);
-        send(studio,WM_KEYDOWN,VK_TAB);
+        for(int i=0;i<4;++i) send(studio,WM_KEYDOWN,VK_TAB);
         send(studio,WM_KEYDOWN,VK_RIGHT);
         send(studio,WM_KEYDOWN,VK_RIGHT);
         send(studio,WM_KEYDOWN,VK_RETURN);
@@ -257,6 +262,18 @@ void smoke(const wchar_t* exe) {
         openLookMenu();
         clickStudio(studio,304,92);
         checkLook(Look::Cat,"Select Cat from the first-level menu");
+
+        openLookMenu();
+        clickStudio(studio,304,204);
+        checkLook(Look::DragonGirl,"Select dragon human form in Studio");
+        openLookMenu();
+        clickStudio(studio,304,260);
+        checkLook(Look::Dragon,"Select dragon form in Studio");
+        send(studio,WM_KEYDOWN,'7');
+        checkLook(Look::DragonGirl,"Studio dragon human-form shortcut");
+        send(studio,WM_KEYDOWN,VK_NUMPAD8);
+        checkLook(Look::Dragon,"Studio dragon form numpad shortcut");
+        send(studio,WM_KEYDOWN,'5');
 
         paintStudio(studio);
         const auto point=studioPoint(studio,620,300);
@@ -282,11 +299,18 @@ void smoke(const wchar_t* exe) {
         const float split=std::clamp(client.right/scale*.3525f,355.f,455.f);
         clickStudio(studio,split+331,120);
         check(prefs.read(L"WhaleSunny")==1,"Choose smile in the Library");
+        send(studio,WM_KEYDOWN,'8');
+        clickStudio(studio,split+234,120);
+        checkLook(Look::DragonGirl,"Switch to dragon human form in the Library");
+        clickStudio(studio,split+291,120);
+        checkLook(Look::Dragon,"Switch to dragon form in the Library");
+        send(studio,WM_KEYDOWN,'6');
+        check(prefs.read(L"WhaleSunny")==1,"Dragon form selection preserves the whale smile");
         printf("Studio look menu / scoped shortcuts / Esc / mouse selection passed\n");
     }
     for(int key:{VK_SPACE,VK_RIGHT,VK_DOWN,int('B'),int('P')})
         send(studio,WM_KEYDOWN,key);
-    if(prefs.owned) {
+    {
         // Drive only our playground. Never inject a system-wide mouse click.
         clickStudio(studio,247,120);
         check(prefs.read(L"WhaleSunny")==0,"Switch to original pose in the playground");
@@ -307,6 +331,13 @@ void smoke(const wchar_t* exe) {
         send(studio,WM_MBUTTONDOWN,MK_MBUTTON,point);
         send(studio,WM_MBUTTONUP,0,point);
         printf("Whale playground drag uses the physical left button (swapped=%d)\n",int(swapped));
+
+        send(studio,WM_KEYDOWN,'7');
+        clickStudio(studio,291,120);
+        check(prefs.read(L"Style")==int(Look::Dragon),"Switch to dragon form in the playground");
+        clickStudio(studio,234,120);
+        check(prefs.read(L"Style")==int(Look::DragonGirl),"Switch to dragon human form in the playground");
+        send(studio,WM_KEYDOWN,'6');
     }
     send(studio,WM_KEYDOWN,VK_ESCAPE);
     send(studio,WM_KEYDOWN,'R');
@@ -320,7 +351,7 @@ void smoke(const wchar_t* exe) {
     };
     stop(app);
     printf("Second launch / studio controls / reopen / --exit passed\n");
-    if(prefs.owned) {
+    {
         auto desktopFor=[&](const Process& running) {
             HWND window=nullptr;
             until([&]{window=running.find(desktopClass); return window!=nullptr;},"Find relaunched desktop pet");
@@ -354,8 +385,29 @@ void smoke(const wchar_t* exe) {
         send(desktopFor(restarted),WM_COMMAND,1000+128);
         check(prefs.read(L"Size")==128,"Save settings after restart");
         check(prefs.read(L"Style")==int(Look::Cream),"Explicit style survives app restart");
+        send(desktopFor(restarted),WM_COMMAND,1010+int(Look::DragonGirl));
+        check(prefs.read(L"Style")==int(Look::DragonGirl),"Switch from Other to dragon human form");
+        check(prefs.read(L"OtherLooks")==-1,"Dragon human form clears the Other flag");
         stop(restarted);
         printf("Whale survives restart / legacy style defaults to Cat / explicit Other selection survives restart\n");
+
+        Process dragonGirl(exe);
+        HWND dragonGirlPet=desktopFor(dragonGirl);
+        send(dragonGirlPet,WM_COMMAND,1000+104);
+        check(prefs.read(L"Style")==int(Look::DragonGirl),"Dragon human form survives restart");
+        send(dragonGirlPet,WM_COMMAND,1010+int(Look::Dragon));
+        check(prefs.read(L"Style")==int(Look::Dragon),"Switch from human form to dragon form in tray");
+        stop(dragonGirl);
+
+        Process dragon(exe);
+        HWND dragonPet=desktopFor(dragon);
+        send(dragonPet,WM_COMMAND,1000+128);
+        check(prefs.read(L"Style")==int(Look::Dragon),"Dragon form survives restart");
+        check(prefs.read(L"WhaleSunny")==1,"Whale smile survives both dragon launches");
+        send(dragonPet,WM_COMMAND,1010+int(Look::DragonGirl));
+        check(prefs.read(L"Style")==int(Look::DragonGirl),"Switch from dragon form to human form in tray");
+        stop(dragon);
+        printf("Both dragon forms survive restart and switch in both directions\n");
     }
 }
 }

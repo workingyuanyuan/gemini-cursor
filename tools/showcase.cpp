@@ -81,14 +81,14 @@ struct Film {
         next(slashAt,Clip::Right,interval(t,slashAt,slashAt+info(Clip::Right).seconds));
         next(2.10f,Clip::Run,std::fmod((t-2.1f)/.55f,1.f));
         next(4.30f,Clip::Meow,interval(t,4.3f,5.77f));
-        constexpr int columns=3;
+        constexpr int columns=4;
         constexpr float margin=48,gap=20,cardHeight=366;
         constexpr float cardWidth=(width-2*margin-(columns-1)*gap)/columns;
         for(int k=0;k<lookCount;++k) {
             const Look look=Look(k);
             const bool cat=look==Look::Cat,whale=look==Look::Whale;
             Pose pose=p;
-            const float angle=whale?0.f:cat?-39+6*std::sin(t*.82f):yaw;
+            const float angle=isFlat(look)?0.f:cat?-39+6*std::sin(t*.82f):yaw;
             if(cat && isStrike(pose.clip)) pose.blend=ease(t,slashAt,slashAt+.04f);
 
             const float x=margin+(k%columns)*(cardWidth+gap);
@@ -99,15 +99,15 @@ struct Film {
             g.text(lookNames[k],box(x+24,y+12,270,44),25,
                    color(cat?0x553e84:whale?0x234b80:0x332b54),700);
 
-            const auto samples=box(x+302,y+14,cardWidth-316,cardHeight-28);
+            const auto samples=box(x+222,y+14,cardWidth-236,cardHeight-28);
             g.rect(samples,color(cat?0xeee4fa:whale?0xe2eefd:0xf3f1f8),14);
             auto draw=[&](float cx,float cy,int side,float h,bool sticker) {
                 auto b=model(g,look,pose,side,h,angle,sticker);
                 g.image(b.Get(),box(cx-side/2,cy-side/2,float(side),float(side)));
             };
-            draw(x+155,y+203,398,254,false);
+            draw(x+111,y+204,292,192,false);
             const float sampleX=midX(samples);
-            draw(sampleX,y+97,218,128,true);
+            draw(sampleX,y+97,168,128,true);
             draw(sampleX,y+258,136,80,true);
             const auto caption=color(0x5f5476);
             g.text(L"128 px",box(sampleX-42,y+170,84,24),15,caption,600,true,true);

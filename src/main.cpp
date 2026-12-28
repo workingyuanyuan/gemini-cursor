@@ -132,8 +132,8 @@ void parseDesktopIni(const CharT* data,size_t count,Preferences& prefs) {
     for(int size:{80,104,128,160,200}) if(size==valSize) prefs.height=valSize;
     // Older versions saved a human default, so only restore those looks
     // when the user has explicitly selected one from Other.
-    if(valStyle==int(Look::Whale) || (valStyle>=0 && valStyle<humanLookCount && valOther))
-        prefs.look=Look(valStyle);
+    if(valStyle>=0 && valStyle<lookCount && (valStyle>=humanLookCount || valOther))
+        prefs.look=static_cast<Look>(valStyle);
     prefs.sound=valSound!=0;
     prefs.hideFullscreen=valHide!=0;
     prefs.sunny=valSunny!=0;
@@ -232,7 +232,10 @@ struct Audio {
             else { wav=click; noStop=true; }
             break;
         case Clip::Spin:case Clip::Tumble:case Clip::Scroll:wav=spin;break;
-        case Clip::Meow:wav=look==Look::Whale?bubble:meow;break;
+        case Clip::Meow:
+            if(isDragon(look)) return;
+            wav=look==Look::Whale?bubble:meow;
+            break;
         default:return;
         }
         if(!wav) return;

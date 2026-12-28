@@ -33,11 +33,13 @@ enum Hit : int {
     none,library,playground,mute,desktop,settings,minimize,maximize,dismiss,
     orbit,bones,reset,background,turnLeft,turnRight,play,prev,next,speed,
     scrub,exportStill,exportSheet,smaller,larger,palette,closePalette,otherLooks,
-    confidentWhale,sunnyWhale,
+    confidentWhale,sunnyWhale,humanoidForm,dragonForm,
     chooseLook=50,chooseCat=chooseLook+int(Look::Cat),
-    chooseWhale=chooseLook+int(Look::Whale),thumb=100
+    chooseWhale=chooseLook+int(Look::Whale),chooseDragonGirl=chooseLook+int(Look::DragonGirl),
+    chooseDragon=chooseLook+int(Look::Dragon),thumb=100
 };
-constexpr int mainLookItems[]={chooseCat,chooseWhale,otherLooks};
+constexpr int mainLookItems[]={chooseCat,chooseWhale,chooseDragonGirl,chooseDragon,otherLooks};
+constexpr int primaryLookCount=ARRAYSIZE(mainLookItems)-1;
 enum class LookMenu { Closed, Main, Other };
 struct RegionHit { int id; Rect rect; };
 double clockTime() {
@@ -220,8 +222,8 @@ struct Studio::State {
             if(SetTimer(hwnd,1,delay,nullptr)) timerInterval=delay;
         }
     }
-    bool flatLook() const { return prefs->look==Look::Whale; }
-    bool sunnyWhalePose() const { return flatLook() && prefs->sunny; }
+    bool flatLook() const { return isFlat(prefs->look); }
+    bool sunnyWhalePose() const { return prefs->look==Look::Whale && prefs->sunny; }
     float viewYaw() const { return flatLook()?0.f:yaw*rad; }
     float viewPitch() const { return flatLook()?0.f:pitch*rad; }
     bool hasPendingTiles() const {
@@ -230,7 +232,7 @@ struct Studio::State {
             for(int i=0;i<samples;++i) if(!film[i]) return true;
         }
         if(menu!=LookMenu::Closed) {
-            if(!looks[int(Look::Cat)] || !looks[int(Look::Whale)]) return true;
+            for(int i=0;i<primaryLookCount;++i) if(!looks[mainLookItems[i]-chooseLook]) return true;
             if(menu==LookMenu::Other) {
                 for(int i=0;i<humanLookCount;++i) if(!looks[i]) return true;
             }
@@ -444,13 +446,12 @@ struct Studio::State {
             renderer->setLook(lk);
             Pose p; p.phase=.125f;
             p.sunny=lk==Look::Whale && prefs->sunny;
-            const float lyaw=lk==Look::Whale?0.f:defaultYaw(lk)*rad;
-            const float lpitch=lk==Look::Whale?0.f:4*rad;
+            const float lyaw=isFlat(lk)?0.f:defaultYaw(lk)*rad;
+            const float lpitch=isFlat(lk)?0.f:4*rad;
             fill(206,p,{206,206,180,lyaw,lpitch,false,true},looks[int(lk)]);
         };
         if(menu!=LookMenu::Closed) {
-            ensureLookTile(Look::Cat);
-            ensureLookTile(Look::Whale);
+            for(int i=0;i<primaryLookCount;++i) ensureLookTile(Look(mainLookItems[i]-chooseLook));
             if(menu==LookMenu::Other) {
                 for(int i=0;i<humanLookCount;++i) ensureLookTile(Look(i));
             }
@@ -481,7 +482,7 @@ struct Studio::State {
         if(lastSunny!=prefs->sunny) {
             lastSunny=prefs->sunny;
             looks[int(Look::Whale)].Reset();
-            if(flatLook() && lastLook==prefs->look) resetLookImages();
+            if(lastLook==Look::Whale && lastLook==prefs->look) resetLookImages();
         }
         if(lastLook==prefs->look) return;
         lastLook=prefs->look;
@@ -507,9 +508,10 @@ struct Studio::State {
     bool hovered(int id) const { return hover==id || (tabMode && focus==id); }
     void hotspot(int id,Rect r) { hit.push_back({id,r}); }
     bool available(int id) const {
-        if(id==confidentWhale || id==sunnyWhale) return flatLook();
+        if(id==confidentWhale || id==sunnyWhale) return prefs->look==Look::Whale;
+        if(id==humanoidForm || id==dragonForm) return isDragon(prefs->look);
         if(flatLook() && (id==bones || id==turnLeft || id==turnRight)) return false;
-        if(id==closePalette || id==otherLooks || id==chooseCat || id==chooseWhale)
+        if(id==closePalette || id==otherLooks || (id>=chooseCat && id<chooseLook+lookCount))
             return menu!=LookMenu::Closed;
         if(id>=chooseLook && id<chooseLook+humanLookCount) return menu==LookMenu::Other;
         return true;
@@ -607,14 +609,15 @@ struct Studio::State {
             return looks[int(look)].Get();
         };
         hotspot(closePalette,box(0,52,W,H-52));
-        panel(box(220,56,200,180));
+        const float otherRow=64.f+56*primaryLookCount;
+        panel(box(220,56,200,otherRow+4));
         const bool expanded=menu==LookMenu::Other;
         const bool human=int(prefs->look)<humanLookCount;
         auto item=[&](int id,Rect b,bool active) {
             hotspot(id,b);
             g.rect(b,color(active?0xeeeaff:hovered(id)?0xf1effc:0xf9f9fc),11);
         };
-        for(int i=0;i<2;i++) {
+        for(int i=0;i<primaryLookCount;i++) {
             const int id=mainLookItems[i];
             const Look look=Look(id-chooseLook);
             const bool active=prefs->look==look;
@@ -625,12 +628,12 @@ struct Studio::State {
             if(active) g.path({{382,y+26},{387,y+31},{396,y+21}},color(accent),false,2);
             else g.text(std::to_wstring(int(look)+1),box(379,y+1,21,50),11,color(muted),600,true,true);
         }
-        item(otherLooks,box(228,176,184,52),expanded || human);
+        item(otherLooks,box(228,otherRow,184,52),expanded || human);
         const auto tint=color(expanded || human?accent:gray);
         for(int i=0;i<4;i++)
-            g.rect(box(247+13.f*(i%2),191+13.f*(i/2),9,9),tint,2.5f);
-        g.text(L"其他",box(292,177,90,50),15,tint,700);
-        g.path({{386,197},{391,202},{386,207}},tint,false,1.8f);
+            g.rect(box(247+13.f*(i%2),otherRow+15+13.f*(i/2),9,9),tint,2.5f);
+        g.text(L"其他",box(292,otherRow+1,90,50),15,tint,700);
+        g.path({{386,otherRow+21},{391,otherRow+26},{386,otherRow+31}},tint,false,1.8f);
 
         if(expanded) {
             panel(box(432,56,117+101*(humanLookCount-1),171));
@@ -759,15 +762,19 @@ struct Studio::State {
         auto label=inPlay?L"游標試玩":name;
         g.text(label,box(x+25,top+20,172,36),24,mainColor,700);
         if(flatLook()) {
-            g.text(L"表情",box(x+144,top+23,35,30),13,mainColor,700);
-            g.rect(box(x+182,top+22,171,32),color(dark?0x534c72:0xffffff,.89f),10);
+            const bool dragon=isDragon(prefs->look);
+            const bool second=dragon?prefs->look==Look::Dragon:prefs->sunny;
+            const wchar_t* const forms[]={L"人形",L"龍形"};
+            const float optionWidth=dragon?57.f:84.f;
+            g.text(dragon?L"形態":L"表情",box(x+144,top+23,35,30),13,mainColor,700);
+            g.rect(box(x+182,top+22,2*optionWidth+3,32),color(dark?0x534c72:0xffffff,.89f),10);
             for(int i=0;i<2;++i) {
-                int id=confidentWhale+i;
-                auto r=box(x+184+i*84,top+24,83,28);
+                int id=(dragon?humanoidForm:confidentWhale)+i;
+                auto r=box(x+184+i*optionWidth,top+24,optionWidth-1,28);
                 hotspot(id,r);
-                bool active=prefs->sunny==(i!=0);
+                bool active=second==(i!=0);
                 if(active || hovered(id)) g.rect(r,color(active?accent:dark?0x756894:0xece8ff),8);
-                g.text(whaleExpressions[i],r,13,active?color(0xffffff):mainColor,700,true);
+                g.text(dragon?forms[i]:whaleExpressions[i],r,13,active?color(0xffffff):mainColor,700,true);
             }
         }
         if(inPlay) {
@@ -1099,6 +1106,14 @@ struct Studio::State {
                 changed();
             }
             break;
+        case humanoidForm:case dragonForm: {
+            const auto look=id==humanoidForm?Look::DragonGirl:Look::Dragon;
+            if(prefs->look!=look) {
+                prefs->look=look;
+                changed();
+            }
+            break;
+        }
         case minimize:ShowWindow(hwnd,SW_MINIMIZE);break;
         case maximize:ShowWindow(hwnd,IsZoomed(hwnd)?SW_RESTORE:SW_MAXIMIZE);break;
         case dismiss:ShowWindow(hwnd,SW_HIDE);break;
@@ -1256,8 +1271,8 @@ struct Studio::State {
         }
     }
     void key(WPARAM vk) {
-        if(vk=='5' || vk==VK_NUMPAD5) { invoke(chooseCat);return; }
-        if(vk=='6' || vk==VK_NUMPAD6) { invoke(chooseWhale);return; }
+        if(vk>=VK_NUMPAD1 && vk<=VK_NUMPAD9) vk='1'+vk-VK_NUMPAD1;
+        if(vk>='1'+humanLookCount && vk<'1'+lookCount) { invoke(chooseLook+int(vk-'1'));return; }
         if(menu!=LookMenu::Closed) {
             const bool other=menu==LookMenu::Other;
             if(other && vk>='1' && vk<WPARAM('1'+humanLookCount))

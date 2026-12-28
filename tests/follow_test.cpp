@@ -363,12 +363,11 @@ void catPositionAndContact() {
     CHECK(top.tick().y>top.p.y);
 }
 
-void whaleClickContact() {
-    constexpr double impact=4./60;
+void flatClickContact(Look look) {
     for (const bool raw : {false, true}) {
         for (const bool left : {false, true}) {
             Simulation sim;
-            sim.look=Look::Whale;
+            sim.look=look;
             sim.p.rawButtons=raw;
             sim.tick();
 
@@ -397,10 +396,10 @@ void whaleClickContact() {
 
             const auto approach=sim.tick(.04);
             CHECK(approach.pose.clip==expected && approach.strikeWeight>0 && approach.strikeWeight<1);
-            const auto contact=sim.tick(impact-.04);
+            const auto contact=sim.tick(strikeImpact-.04);
             CHECK(contact.pose.clip==expected && near(contact.strikeWeight, 1));
             CHECK(near(contact.strikeX, x) && near(contact.strikeY, y));
-            const auto hold=sim.tick(.10-impact);
+            const auto hold=sim.tick(strikeHold-strikeImpact);
             CHECK(hold.pose.clip==expected && near(hold.strikeWeight, 1));
             float targetX=0, targetY=0;
             CHECK(sim.follow.contactTarget(sim.now, targetX, targetY));
@@ -411,6 +410,45 @@ void whaleClickContact() {
             CHECK(near(targetX, x) && near(targetY, y));
             CHECK(sim.tick(.07).strikeWeight==0);
             CHECK(!sim.follow.contactTarget(sim.now+.001, targetX, targetY));
+        }
+    }
+}
+
+void dragonLocomotionAndLookSwitch() {
+    for (Look look : {Look::DragonGirl, Look::Dragon}) {
+        for (float direction : {-1.f, 1.f}) {
+            Simulation sim;
+            sim.look=look;
+            CHECK(sim.tick().pose.clip==Clip::Idle);
+            Companion result;
+            for (float speed : {1.f, 8.f}) {
+                for (int i=0; i<34; ++i) {
+                    sim.p.x+=direction*speed;
+                    result=sim.tick(1./60);
+                    verifyClear(result, sim.p, sim.size);
+                }
+                CHECK(result.pose.clip==(speed==1.f ? Clip::Walk : Clip::Run));
+                CHECK(result.pose.facing==(direction<0 ? Facing::Left : Facing::Right));
+            }
+        }
+
+        for (Look next : {Look::Cat, Look::Whale, Look::Mist,
+                          look==Look::Dragon ? Look::DragonGirl : Look::Dragon}) {
+            Simulation sim;
+            sim.look=look;
+            sim.p.pressLeft=true;
+            CHECK(sim.tick().pose.clip==Clip::Left);
+            sim.p.pressRight=true;
+            const auto contact=sim.tick(strikeImpact);
+            CHECK(contact.pose.clip==Clip::Left && near(contact.strikeWeight, 1));
+
+            sim.look=next;
+            const auto switched=sim.tick(1./60);
+            CHECK(switched.pose.clip==Clip::Idle && switched.pose.blend==1);
+            CHECK(switched.strikeWeight==0 && switched.previousWeight==0);
+            float x=0,y=0;
+            CHECK(!sim.follow.contactTarget(sim.now, x, y));
+            CHECK(sim.tick(.3).pose.clip==Clip::Idle);
         }
     }
 }
@@ -670,7 +708,9 @@ int main() {
     locomotion();
     whaleLocomotion();
     clicksAndDragging();
-    whaleClickContact();
+    for (Look look : {Look::Whale, Look::DragonGirl, Look::Dragon})
+        flatClickContact(look);
+    dragonLocomotionAndLookSwitch();
     whaleClickInterruption();
     whaleSpecialClicks();
     catPositionAndContact();

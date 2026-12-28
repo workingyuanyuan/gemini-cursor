@@ -86,7 +86,8 @@ def assemble():
              (ROOT/'docs/Studio.png','Art/Studio.png'),(ROOT/'docs/Skeleton.png','Art/Skeleton.png'),
              (ROOT/'models/Gemini.blend','Models/Gemini.blend'),
              (cat.with_suffix('.blend'),'Models/GeminiCat.blend')]
-    payload.extend((path,'Art/'+path.name) for path in whale)
+    dragons=[ROOT/'art'/name for name in ('WhiteDragon-2D-chibi.png','WhiteDragon-chibi.png')]
+    payload.extend((path,'Art/'+path.name) for path in whale+dragons)
     payload.extend((path,'Models/'+path.name) for path in [*glbs,cat])
     guide=(ROOT/'docs/Guide.txt').read_text(encoding='utf-8').replace('\n','\r\n').encode('utf-8-sig')
     temp=ARCHIVE.with_suffix('.part')

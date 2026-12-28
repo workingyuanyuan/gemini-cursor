@@ -3,10 +3,13 @@
 #include <cstddef>
 #include <cstdint>
 
-enum class Look : uint8_t { Mist, Cream, Prism, Paper, Cat, Whale, Count };
+enum class Look : uint8_t { Mist, Cream, Prism, Paper, Cat, Whale, DragonGirl, Dragon, Count };
 constexpr int humanLookCount=int(Look::Cat);
 constexpr int lookCount=int(Look::Count);
-constexpr const wchar_t* lookNames[lookCount]={L"柔光插畫",L"奶霜公仔",L"星彩動畫",L"平塗貼紙",L"星萌貓",L"大肥魚"};
+constexpr const wchar_t* lookNames[lookCount]={L"柔光插畫",L"奶霜公仔",L"星彩動畫",L"平塗貼紙",L"星萌貓",L"大肥魚",
+    L"白龍・人形",L"白龍・龍形"};
+constexpr bool isDragon(Look look) { return look==Look::DragonGirl || look==Look::Dragon; }
+constexpr bool isFlat(Look look) { return look==Look::Whale || isDragon(look); }
 
 // Model/clip order in the artist export and the native renderer.
 enum class Clip : uint8_t {
@@ -35,7 +38,7 @@ inline constexpr ClipInfo clips[clipCount] = {
 constexpr const ClipInfo& info(Clip c) { return clips[static_cast<int>(c)]; }
 
 constexpr bool isStrike(Clip c) { return c==Clip::Left || c==Clip::Right || c==Clip::Both; }
-constexpr bool tracksPress(Look look) { return look==Look::Cat || look==Look::Whale; }
+constexpr bool tracksPress(Look look) { return look==Look::Cat || isFlat(look); }
 constexpr bool aimedStrike(Look look,Clip clip) {
     return tracksPress(look) && isStrike(clip) && (look==Look::Cat || clip!=Clip::Both);
 }
@@ -43,6 +46,18 @@ inline constexpr double strikeWindup=.022, strikeImpact=4./60, strikeHold=.10, s
 constexpr const wchar_t* clipName(Clip c,Look look) {
     if(look==Look::Cat && isStrike(c))
         return c==Clip::Left ? L"左爪拍" : c==Clip::Right ? L"右爪拍" : L"雙爪撲";
+    if(isDragon(look)) {
+        switch(c) {
+        case Clip::Left:return look==Look::DragonGirl ? L"星光拍" : L"龍爪拍";
+        case Clip::Right:return L"眨眼重拍";
+        case Clip::Both:return L"展翼躍起";
+        case Clip::Drag:return L"追星";
+        case Clip::Wait:return L"歪頭等候";
+        case Clip::Meow:return L"歡呼";
+        case Clip::Tumble:return L"暈乎乎";
+        default:break;
+        }
+    }
     if(look==Look::Whale) {
         switch(c) {
         case Clip::Left:return L"水花拍";
@@ -63,11 +78,11 @@ constexpr float restIntro(Clip c) {
     return c==Clip::Sit?.18f:c==Clip::Doze?.20f:0.f;
 }
 constexpr float poster(Clip c,Look look) {
-    if(look==Look::Whale && c==Clip::Spin) return .15f;
+    if(isFlat(look) && c==Clip::Spin) return isDragon(look)?.30f:.15f;
     return aimedStrike(look,c) ? .08f/info(c).seconds : info(c).poster;
 }
 
-// Directional drawings for the whale's walk and run. Standalone clips travel left.
+// Travel directions for the 2D characters' walk and run. Standalone clips travel left.
 enum class Facing : uint8_t { Front, LeftQuarter, Left, Back, Right, RightQuarter };
 
 // Rates are in seconds, angles in radians. x faces screen-right. A phase of 1 is the last frame.

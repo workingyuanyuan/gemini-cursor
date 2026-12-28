@@ -17,6 +17,17 @@ bool nearColor(const uint8_t* pixel,int red,int green,int blue,int tolerance) {
            std::abs(int(pixel[0])-blue)<=tolerance;
 }
 
+int changedPixels(const std::vector<uint8_t>& before,const uint8_t* after) {
+    int count=0;
+    for(size_t i=0;i<before.size();i+=4) {
+        const auto* p=after+i;
+        if(std::max(p[3],before[i+3])>=128 &&
+           (!nearColor(p,before[i+2],before[i+1],before[i],24) ||
+            std::abs(int(p[3])-before[i+3])>24)) ++count;
+    }
+    return count;
+}
+
 // Feed the actual follower into the desktop camera. Test projected pads against
 // a latched press after a flick and include the final integer window rounding.
 int contactAudit(Renderer& r) {
@@ -77,20 +88,21 @@ int contactAudit(Renderer& r) {
     return worst>1.f;
 }
 
-// Test both possible approach sides, all desktop scales, and the two expressions.
-// Check the rendered skin pixel as well as the hand's projected coordinates.
-int whaleContactAudit(Renderer& r) {
-    r.setLook(Look::Whale);
+// Test both possible approach sides, all desktop scales, and both whale expressions.
+// Check the rendered hand pixel as well as its projected coordinates.
+int flatContactAudit(Renderer& r,Look look) {
+    r.setLook(look);
+    const int expressions=look==Look::Whale?2:1;
     constexpr Region bounds{-2560,-1440,0,0};
     int frames=0;
     float worst=0;
     for(int dpi:{96,144,192}) for(int size:{80,104,128,160,200}) {
         const int h=MulDiv(size,dpi,96),side=2*((17*h+19)/20);
-        for(Clip clip:{Clip::Left,Clip::Right}) for(int dir:{-1,1}) for(bool sunny:{false,true}) {
+        for(Clip clip:{Clip::Left,Clip::Right}) for(int dir:{-1,1}) for(int sunny=0;sunny<expressions;++sunny) {
             Follow follow;
             const float x=dir<0 ? -1350.f : -float(h),y=dir<0 ? -770.f : -float(h);
             Pointer p{x,y};
-            follow.tick(0,p,bounds,float(h),Look::Whale);
+            follow.tick(0,p,bounds,float(h),look);
             p.rawButtons=p.hasPressPoint=true;
             p.pressLeft=clip==Clip::Left;
             p.pressRight=clip==Clip::Right;
@@ -98,28 +110,38 @@ int whaleContactAudit(Renderer& r) {
             p.pressY=y;
             p.x-=42;
             p.y+=16;
-            auto first=follow.tick(.1,p,bounds,float(h),Look::Whale);
-            if(!first.entered || first.pose.clip!=clip || first.pose.strikeSide!=dir) return 4;
+            auto first=follow.tick(.1,p,bounds,float(h),look);
+            if(!first.entered || first.pose.clip!=clip || first.pose.strikeSide!=dir) {
+                fprintf(stderr,"Look %d did not start clip %d at %d px on side %d\n",
+                        int(look),int(clip),h,dir);
+                return 4;
+            }
             p={x-120,y-50};
             for(double t:{.067,.083,.099}) {
-                auto pet=follow.tick(.1+t,p,bounds,float(h),Look::Whale);
-                pet.pose.sunny=sunny;
+                auto pet=follow.tick(.1+t,p,bounds,float(h),look);
+                pet.pose.sunny=sunny!=0;
                 const auto* image=r.draw(pet.pose,{side,side,float(h),0,.055f,true,true});
                 if(!image) return 3;
                 placeStrike(pet,r.joints(),float(side),1.f,bounds);
-                const int u=int(x-std::round(pet.x)+side/2),v=int(y-std::round(pet.y)+side/2);
+                const float localX=x-std::round(pet.x)+side/2,localY=y-std::round(pet.y)+side/2;
+                const int u=int(localX),v=int(localY);
                 if(u<0 || u>=side || v<0 || v>=side) return 5;
                 const auto* pixel=image+4*(v*side+u);
-                if(pixel[3]<240 || !nearColor(pixel,0xfd,0xe5,0xdc,32)) {
-                    fprintf(stderr,"Whale missed press in clip %d at %d px, side %d, sunny %d, t %.3f\n",
-                            int(clip),h,dir,int(sunny),t);
+                const bool handColor=look==Look::Whale ? nearColor(pixel,0xfd,0xe5,0xdc,32)
+                    : std::min({pixel[0],pixel[1],pixel[2]})>=180;
+                if(pixel[3]<240 || !handColor) {
+                    fprintf(stderr,"Look %d missed press in clip %d at %d px, side %d, sunny %d, t %.3f\n",
+                            int(look),int(clip),h,dir,sunny,t);
                     fprintf(stderr,"Pixel (%d,%d) RGBA %d %d %d %d\n",u,v,pixel[2],pixel[1],pixel[0],pixel[3]);
                     return 6;
                 }
-                for(const auto& j:r.joints()) if(j.name==(dir<0?"Hand.L":"Hand.R")) {
-                    worst=std::max(worst,std::hypot(j.x-u,j.y-v));
-                    ++frames;
-                }
+                const auto& joints=r.joints();
+                const auto hand=std::find_if(joints.begin(),joints.end(),[&](const JointPoint& j) {
+                    return j.name==(dir<0?"Hand.L":"Hand.R");
+                });
+                if(hand==joints.end()) return 7;
+                worst=std::max(worst,std::hypot(hand->x-localX,hand->y-localY));
+                ++frames;
             }
         }
     }
@@ -128,17 +150,27 @@ int whaleContactAudit(Renderer& r) {
         Follow follow;
         Pointer p{x,y};
         p.pressRight=true;
-        follow.tick(0,p,bounds,128,Look::Whale);
+        follow.tick(0,p,bounds,128,look);
         p.pressRight=false;
-        auto pet=follow.tick(.08,p,bounds,128,Look::Whale);
+        auto pet=follow.tick(.08,p,bounds,128,look);
         if(!r.draw(pet.pose,{218,218,128,0,0,true,true})) return 3;
         placeStrike(pet,r.joints(),218,1,bounds);
-        if(r.joints().size()!=2 || std::abs(pet.x-x)>68 || std::abs(pet.y-y)>68 ||
-           pet.x<bounds.left+67 || pet.x>bounds.right-67 ||
-           pet.y<bounds.top+67 || pet.y>bounds.bottom-67) return 8;
+        if(r.joints().size()!=2 || pet.x<bounds.left+67 || pet.x>bounds.right-67 ||
+           pet.y<bounds.top+67 || pet.y>bounds.bottom-67) {
+            fprintf(stderr,"Look %d left the work area at corner (%g,%g)\n",int(look),x,y);
+            return 8;
+        }
+        if(look==Look::Whale && (std::abs(pet.x-x)>68 || std::abs(pet.y-y)>68)) return 8;
     }
-    printf("%d whale strike frames, max contact error %.3f px\n",frames,worst);
-    return frames!=360 || worst>1.f;
+    printf("%d strike frames for look %d, max contact error %.3f px\n",frames,int(look),worst);
+    return worst>1.f;
+}
+
+int allContactAudits(Renderer& r) {
+    bool failed=contactAudit(r)!=0;
+    for(Look look:{Look::Whale,Look::DragonGirl,Look::Dragon})
+        failed|=flatContactAudit(r,look)!=0;
+    return failed;
 }
 
 int catAppearanceAudit(Renderer& r) {
@@ -262,17 +294,6 @@ int whaleAudit(Renderer& r) {
         if(!px) fprintf(stderr,"80 px render failed: %ls\n",r.error().c_str());
         return px;
     };
-    auto changed=[&](const std::vector<uint8_t>& before,const uint8_t* after) {
-        int count=0;
-        for(int i=0;i<bytes;i+=4) {
-            const auto* p=after+i;
-            if(std::max(p[3],before[i+3])>=128 &&
-               (!nearColor(p,before[i+2],before[i+1],before[i],24) ||
-                std::abs(int(p[3])-before[i+3])>24)) ++count;
-        }
-        return count;
-    };
-
     // Reuse the desktop render target across the 3D -> 2D -> 3D switch.
     r.setLook(Look::Cat);
     const auto* px=draw(idle);
@@ -310,7 +331,7 @@ int whaleAudit(Renderer& r) {
     point.phase=.35f;
     px=draw(point);
     if(!px) return 3;
-    const int motion=changed(leadIn,px);
+    const int motion=changedPixels(leadIn,px);
 
     Pose look=idle;
     look.gazeX=-1.f;
@@ -320,7 +341,7 @@ int whaleAudit(Renderer& r) {
     look.gazeX=1.f;
     px=draw(look);
     if(!px) return 3;
-    const int gaze=changed(left,px);
+    const int gaze=changedPixels(left,px);
     staleJoints|=!r.joints().empty();
 
     // Compare at the smallest desktop size and switch back on the same target.
@@ -329,11 +350,11 @@ int whaleAudit(Renderer& r) {
     sunny.sunny=true;
     px=draw(sunny);
     if(!px) return 3;
-    const int expression=changed(plain,px);
+    const int expression=changedPixels(plain,px);
     const std::vector<uint8_t> smiling(px,px+bytes);
     sunny.gazeX=-1.f;
     px=draw(sunny);
-    if(!px || changed(smiling,px)<32 || expression<60) {
+    if(!px || changedPixels(smiling,px)<32 || expression<60) {
         fprintf(stderr,"Sunny expression or gaze missing at 80 px (%d pixels changed)\n",expression);
         return 5;
     }
@@ -347,7 +368,7 @@ int whaleAudit(Renderer& r) {
         const std::vector<uint8_t> before(original,original+bytes);
         pose.sunny=true;
         auto after=draw(pose);
-        return after && changed(before,after)>=3;
+        return after && changedPixels(before,after)>=3;
     };
     for(float phase:{.15f,.22f}) {
         Pose spin;
@@ -404,6 +425,134 @@ int whaleAudit(Renderer& r) {
            edge || invalid || motion<32 || gaze<32 || staleJoints || !restored;
 }
 
+int dragonAudit(Renderer& r) {
+    static_assert(int(Look::DragonGirl)==6 && int(Look::Dragon)==7);
+    constexpr int size=128,side=2*((17*size+19)/20),bytes=side*side*4;
+    const Shot shot{side,side,float(size),0,.055f,false,false};
+    auto draw=[&](const Pose& pose) { return r.draw(pose,shot,Renderer::DesktopSlot); };
+    Pose idle;
+    idle.facing=Facing::Front;
+    r.setLook(Look::Cat);
+    const auto* px=draw(idle);
+    if(!px) return 3;
+    const auto catJoints=r.joints().size();
+    const std::vector<uint8_t> cat(px,px+bytes);
+    r.setLook(Look::Whale);
+    px=draw(idle);
+    if(!px) return 3;
+    const std::vector<uint8_t> whale(px,px+bytes);
+
+    bool failed=false;
+    std::vector<uint8_t> dragonGirl;
+    for(Look look:{Look::DragonGirl,Look::Dragon}) {
+        r.setLook(look);
+        px=draw(idle);
+        if(!px) return 3;
+        const std::vector<uint8_t> resting(px,px+bytes);
+        if(look==Look::DragonGirl) dragonGirl=resting;
+        else failed|=changedPixels(dragonGirl,px)<size*size/12;
+
+        int opaque=0,white=0,lavender=0,plum=0;
+        for(int i=0;i<bytes;i+=4) {
+            const int b=px[i],g=px[i+1],red=px[i+2];
+            if(px[i+3]<240) continue;
+            ++opaque;
+            if(std::min({b,g,red})>=224) ++white;
+            if(b>=g+15 && g>=125) ++lavender;
+            if(b>=g+12 && g<125) ++plum;
+        }
+        failed|=opaque<size*size/10 || white<opaque/6 || lavender<16 || plum<16 || !r.joints().empty();
+
+        // Compare opposite wing beats with identical body bob. Restrict the
+        // sample to the outer wing so a nod or blink cannot satisfy this test.
+        Pose animated=idle;
+        animated.phase=.125f;
+        px=draw(animated);
+        if(!px) return 3;
+        const std::vector<uint8_t> raised(px,px+bytes);
+        animated.phase=.375f;
+        px=draw(animated);
+        if(!px) return 3;
+        int wingMotion=0,tailMotion=0;
+        for(int y=side/2+size/12;y<side/2+size/3;++y) for(int x=0;x<side/2-size/3;++x) {
+            const int i=4*(y*side+x)+3;
+            if(std::abs(int(raised[i])-px[i])>=128) ++wingMotion;
+        }
+        animated.phase=.75f;
+        px=draw(animated);
+        if(!px) return 3;
+        for(int y=side/2+size/3;y<side;++y) for(int x=side/2+size/4;x<side;++x) {
+            const int i=4*(y*side+x)+3;
+            if(std::abs(int(resting[i])-px[i])>=128) ++tailMotion;
+        }
+        failed|=wingMotion<12 || tailMotion<8;
+
+        Pose gaze=idle;
+        gaze.gazeX=-1;
+        px=draw(gaze);
+        if(!px) return 3;
+        const std::vector<uint8_t> lookingLeft(px,px+bytes);
+        gaze.gazeX=1;
+        px=draw(gaze);
+        if(!px) return 3;
+        const int gazeMotion=changedPixels(lookingLeft,px);
+        failed|=gazeMotion<12;
+
+        for(Clip clip:{Clip::Walk,Clip::Run}) {
+            Pose gait;
+            gait.clip=clip;
+            gait.phase=.26f;
+            gait.facing=Facing::Left;
+            px=draw(gait);
+            if(!px) return 3;
+            const std::vector<uint8_t> left(px,px+bytes);
+            gait.facing=Facing::Right;
+            px=draw(gait);
+            if(!px) return 3;
+            const int turn=changedPixels(left,px);
+            const std::vector<uint8_t> right(px,px+bytes);
+            gait.phase=.73f;
+            px=draw(gait);
+            if(!px) return 3;
+            const int steps=changedPixels(right,px);
+            // The inner ears are also pink. Measure only the central face
+            // and verify the same region actually contains blush from the front.
+            for(auto facing:{Facing::Front,Facing::Back}) {
+                gait.facing=facing;
+                px=draw(gait);
+                if(!px) return 3;
+                int blush=0;
+                for(int y=side/2-size/6;y<side/2+size/6;++y)
+                    for(int x=side/2-size/5;x<side/2+size/5;++x)
+                        if(nearColor(px+4*(y*side+x),255,186,185,12)) ++blush;
+                if((blush>3)!=(facing==Facing::Front)) {
+                    fprintf(stderr,"Look %d clip %d facing %d: %d cheek pixels\n",
+                            int(look),int(clip),int(facing),blush);
+                    failed=true;
+                }
+            }
+            if(turn<size || steps<size) {
+                fprintf(stderr,"Look %d clip %d: %d pixels changed on turning, %d on stepping\n",
+                        int(look),int(clip),turn,steps);
+                failed=true;
+            }
+        }
+        printf("%d px dragon look %d: %d opaque, %d white, %d lavender, %d plum, "
+               "%d wing, %d tail and %d gaze pixels changed\n",size,int(look),opaque,white,lavender,plum,
+               wingMotion,tailMotion,gazeMotion);
+    }
+
+    r.setLook(Look::Whale);
+    px=draw(idle);
+    if(!px) return 3;
+    failed|=!r.joints().empty() || !std::equal(whale.begin(),whale.end(),px);
+    r.setLook(Look::Cat);
+    px=draw(idle);
+    if(!px) return 3;
+    failed|=!catJoints || r.joints().size()!=catJoints || !std::equal(cat.begin(),cat.end(),px);
+    return failed;
+}
+
 // Exercise the entire raster pipeline, including the transparent fringe.  Check
 // every frame at the UI export rate and extreme views or poses at regular intervals.
 int audit(Renderer& r,int stride) {
@@ -416,16 +565,16 @@ int audit(Renderer& r,int stride) {
             const bool sunny=j==lookCount;
             const Look look=sunny?Look::Whale:Look(j);
             r.setLook(look);
-            const bool whale=look==Look::Whale;
-            const bool travel=whale && (Clip(i)==Clip::Walk || Clip(i)==Clip::Run);
-            const int views=travel?6:whale?3:look==Look::Cat?10:9;
+            const bool flat=isFlat(look);
+            const bool travel=flat && (Clip(i)==Clip::Walk || Clip(i)==Clip::Run);
+            const int views=travel?6:flat?3:look==Look::Cat?10:9;
             for(int k=0;k<n;k+=stride) {
                 Pose pose;pose.clip=Clip(i);pose.phase=float(k)/n;
                 pose.sunny=sunny;
                 for(int q=0;q<views;++q) {
                     if(q && !travel && k%(stride*6)!=0 && !(look==Look::Cat && isStrike(pose.clip))) break;
                     if(travel) pose.facing=Facing(q);
-                    if(whale && q) {
+                    if(flat && q) {
                         pose.gazeX=pose.lean=pose.direction=q==1?-1.f:1.f;
                         pose.gazeY=-pose.gazeX;
                     }
@@ -453,8 +602,8 @@ int audit(Renderer& r,int stride) {
         fflush(stdout);
     }
     printf("%d frames, %d clipped, %d empty, %d non-premultiplied pixels\n",total,clipped,empty,invalid);
-    const int appearance=catAppearanceAudit(r),contact=contactAudit(r),whale=whaleAudit(r);
-    return clipped||empty||invalid||appearance||contact||whale||whaleContactAudit(r);
+    const int appearance=catAppearanceAudit(r),contact=allContactAudits(r),whale=whaleAudit(r),dragon=dragonAudit(r);
+    return clipped||empty||invalid||appearance||contact||whale||dragon;
 }
 
 int wmain(int argc,wchar_t** argv) {
@@ -465,7 +614,7 @@ int wmain(int argc,wchar_t** argv) {
     }
     printf("%s\n",r.software()?"WARP":"Hardware Direct3D 11");
     if(argc<2) return 1;
-    if(!wcscmp(argv[1],L"--contact")) return contactAudit(r) || whaleContactAudit(r);
+    if(!wcscmp(argv[1],L"--contact")) return allContactAudits(r);
     if(!wcscmp(argv[1],L"--audit")) return audit(r,argc>2?std::max(1,_wtoi(argv[2])):1);
     if(argc==3 && !wcscmp(argv[1],L"--icon")) return makeIcon(r,argv[2]);
     int clip=argc>2?_wtoi(argv[2]):0;

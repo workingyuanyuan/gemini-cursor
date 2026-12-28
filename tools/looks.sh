@@ -6,7 +6,7 @@ out="$root/build/looks"
 mkdir -p "$out"
 tools/win.sh render
 cd "${GEMINI_STAGE:-/mnt/c/tmp/GeminiCursor-build}/build"
-for n in 0 1 2 3 4 5; do
+for n in 0 1 2 3 4 5 6 7; do
   yaw=-8
   pitch=4
   alternate=turn
@@ -22,7 +22,7 @@ for n in 0 1 2 3 4 5; do
       alternate_phase=.133333
       wink=$alternate_phase
       ;;
-    5)
+    5|6|7)
       yaw=0
       pitch=0
       alternate=cheer
