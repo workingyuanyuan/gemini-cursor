@@ -363,6 +363,127 @@ void catPositionAndContact() {
     CHECK(top.tick().y>top.p.y);
 }
 
+void whaleClickContact() {
+    constexpr double impact=4./60;
+    for (const bool raw : {false, true}) {
+        for (const bool left : {false, true}) {
+            Simulation sim;
+            sim.look=Look::Whale;
+            sim.p.rawButtons=raw;
+            sim.tick();
+
+            const Clip expected=left ? Clip::Left : Clip::Right;
+            const float x=sim.p.x, y=sim.p.y;
+            bool& held=left ? sim.p.left : sim.p.right;
+            held=true;
+            if (raw) {
+                // A sampled hold can reach the follower before its raw edge.
+                CHECK(sim.tick(.016).pose.clip==Clip::Idle);
+                sim.p.pressLeft=left;
+                sim.p.pressRight=!left;
+                sim.p.hasPressPoint=true;
+                sim.p.pressX=x;
+                sim.p.pressY=y;
+                sim.p.x+=100;
+                sim.p.y+=80;
+            }
+            const auto start=sim.tick(.016);
+            CHECK(start.entered && start.pose.clip==expected && start.pose.phase==0);
+            CHECK(start.pose.facing==Facing::Front && start.strikeWeight==0);
+            CHECK(near(start.strikeX, x) && near(start.strikeY, y));
+            held=false;
+            sim.p.x+=40;
+            sim.p.y+=30;
+
+            const auto approach=sim.tick(.04);
+            CHECK(approach.pose.clip==expected && approach.strikeWeight>0 && approach.strikeWeight<1);
+            const auto contact=sim.tick(impact-.04);
+            CHECK(contact.pose.clip==expected && near(contact.strikeWeight, 1));
+            CHECK(near(contact.strikeX, x) && near(contact.strikeY, y));
+            const auto hold=sim.tick(.10-impact);
+            CHECK(hold.pose.clip==expected && near(hold.strikeWeight, 1));
+            float targetX=0, targetY=0;
+            CHECK(sim.follow.contactTarget(sim.now, targetX, targetY));
+            CHECK(near(targetX, x) && near(targetY, y));
+            const auto release=sim.tick(.07);
+            CHECK(release.pose.clip==expected && near(release.strikeWeight, .5f));
+            CHECK(sim.follow.contactTarget(sim.now, targetX, targetY));
+            CHECK(near(targetX, x) && near(targetY, y));
+            CHECK(sim.tick(.07).strikeWeight==0);
+            CHECK(!sim.follow.contactTarget(sim.now+.001, targetX, targetY));
+        }
+    }
+}
+
+void whaleClickInterruption() {
+    Simulation sim;
+    sim.look=Look::Whale;
+    sim.p.pressLeft=true;
+    const float firstX=sim.p.x;
+    CHECK(sim.tick().pose.clip==Clip::Left);
+    sim.p.x+=24;
+    const float secondX=sim.p.x;
+    sim.p.pressRight=true;
+    CHECK(!sim.tick(.03).entered);
+    sim.p.x+=24;
+    const auto firstContact=sim.tick(.05);
+    CHECK(firstContact.pose.clip==Clip::Left && near(firstContact.strikeWeight, 1));
+    CHECK(near(firstContact.strikeX, firstX));
+    auto result=sim.tick(.021);
+    CHECK(result.entered && result.pose.clip==Clip::Right && result.pose.previous==Clip::Left);
+    CHECK(near(result.strikeX, secondX));
+    CHECK(near(sim.tick(4./60).strikeWeight, 1));
+
+    // Another right click restarts its animation after protected contact.
+    sim.p.pressRight=true;
+    result=sim.tick(.04);
+    CHECK(result.entered && result.pose.clip==Clip::Right && result.pose.phase==0);
+    CHECK(near(result.strikeX, sim.p.x) && near(sim.tick(4./60).strikeWeight, 1));
+
+    Simulation drag;
+    drag.look=Look::Whale;
+    drag.p.left=true;
+    CHECK(drag.tick().pose.clip==Clip::Left);
+    drag.p.x+=20;
+    result=drag.tick(.08);
+    CHECK(result.pose.clip==Clip::Left && near(result.strikeWeight, 1));
+    CHECK(drag.tick(.159).pose.clip==Clip::Left);
+    result=drag.tick(.002);
+    CHECK(result.entered && result.pose.clip==Clip::Drag && result.strikeWeight==0);
+    CHECK(!drag.tick(.4).entered && drag.tick().pose.clip==Clip::Drag);
+    drag.p.left=false;
+    CHECK(drag.tick(.016).pose.clip!=Clip::Drag);
+}
+
+void whaleSpecialClicks() {
+    Simulation middle;
+    middle.look=Look::Whale;
+    middle.p.pressMiddle=true;
+    CHECK(middle.tick().pose.clip==Clip::Both);
+    const auto pose=middle.tick(.08);
+    CHECK(pose.pose.clip==Clip::Both && pose.strikeWeight==0);
+
+    Simulation doubleClick;
+    doubleClick.look=Look::Whale;
+    doubleClick.p.rawButtons=true;
+    doubleClick.p.pressLeft=true;
+    doubleClick.p.hasPressPoint=true;
+    doubleClick.p.pressX=doubleClick.p.x;
+    doubleClick.p.pressY=doubleClick.p.y;
+    CHECK(doubleClick.tick().pose.clip==Clip::Left);
+    CHECK(near(doubleClick.tick(4./60).strikeWeight, 1));
+    doubleClick.p.pressLeft=true;
+    doubleClick.p.hasPressPoint=true;
+    doubleClick.p.x+=35;
+    const auto second=doubleClick.tick(.13-4./60);
+    CHECK(second.entered && second.pose.clip==Clip::Left && second.pose.phase==0);
+    const auto contact=doubleClick.tick(4./60);
+    CHECK(contact.pose.clip==Clip::Left && near(contact.strikeWeight, 1));
+    CHECK(doubleClick.tick(.239-4./60).pose.clip==Clip::Left);
+    const auto cheer=doubleClick.tick(.002);
+    CHECK(cheer.entered && cheer.pose.clip==Clip::Meow && cheer.strikeWeight==0);
+}
+
 void catPreemption() {
     Simulation sim;
     sim.look=Look::Cat;
@@ -488,8 +609,17 @@ void restAndWake() {
     CHECK(near(whale.tick(info(Clip::Doze).seconds*1.5).pose.phase,.70f));
     CHECK(whale.tick(8).pose.clip==Clip::Sleep);
     whale.p.pressLeft=true;
-    CHECK(whale.tick(.1).pose.clip==Clip::Wake);
-    CHECK(whale.tick(1.51).pose.clip==Clip::Left);
+    const auto strike=whale.tick(.1);
+    CHECK(strike.entered && strike.pose.clip==Clip::Left && strike.pose.previous==Clip::Sleep);
+    CHECK(near(whale.tick(4./60).strikeWeight, 1));
+
+    Simulation whaleMiddle;
+    whaleMiddle.look=Look::Whale;
+    whaleMiddle.tick();
+    CHECK(whaleMiddle.tick(23).pose.clip==Clip::Sleep);
+    whaleMiddle.p.pressMiddle=true;
+    CHECK(whaleMiddle.tick(.1).pose.clip==Clip::Wake);
+    CHECK(whaleMiddle.tick(1.51).pose.clip==Clip::Both);
 
     Simulation sim;
     sim.tick();
@@ -540,6 +670,9 @@ int main() {
     locomotion();
     whaleLocomotion();
     clicksAndDragging();
+    whaleClickContact();
+    whaleClickInterruption();
+    whaleSpecialClicks();
     catPositionAndContact();
     catPreemption();
     wheelAndBusy();

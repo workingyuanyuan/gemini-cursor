@@ -77,6 +77,70 @@ int contactAudit(Renderer& r) {
     return worst>1.f;
 }
 
+// Test both possible approach sides, all desktop scales, and the two expressions.
+// Check the rendered skin pixel as well as the hand's projected coordinates.
+int whaleContactAudit(Renderer& r) {
+    r.setLook(Look::Whale);
+    constexpr Region bounds{-2560,-1440,0,0};
+    int frames=0;
+    float worst=0;
+    for(int dpi:{96,144,192}) for(int size:{80,104,128,160,200}) {
+        const int h=MulDiv(size,dpi,96),side=2*((17*h+19)/20);
+        for(Clip clip:{Clip::Left,Clip::Right}) for(int dir:{-1,1}) for(bool sunny:{false,true}) {
+            Follow follow;
+            const float x=dir<0 ? -1350.f : -float(h),y=dir<0 ? -770.f : -float(h);
+            Pointer p{x,y};
+            follow.tick(0,p,bounds,float(h),Look::Whale);
+            p.rawButtons=p.hasPressPoint=true;
+            p.pressLeft=clip==Clip::Left;
+            p.pressRight=clip==Clip::Right;
+            p.pressX=x;
+            p.pressY=y;
+            p.x-=42;
+            p.y+=16;
+            auto first=follow.tick(.1,p,bounds,float(h),Look::Whale);
+            if(!first.entered || first.pose.clip!=clip || first.pose.strikeSide!=dir) return 4;
+            p={x-120,y-50};
+            for(double t:{.067,.083,.099}) {
+                auto pet=follow.tick(.1+t,p,bounds,float(h),Look::Whale);
+                pet.pose.sunny=sunny;
+                const auto* image=r.draw(pet.pose,{side,side,float(h),0,.055f,true,true});
+                if(!image) return 3;
+                placeStrike(pet,r.joints(),float(side),1.f,bounds);
+                const int u=int(x-std::round(pet.x)+side/2),v=int(y-std::round(pet.y)+side/2);
+                if(u<0 || u>=side || v<0 || v>=side) return 5;
+                const auto* pixel=image+4*(v*side+u);
+                if(pixel[3]<240 || !nearColor(pixel,0xfd,0xe5,0xdc,32)) {
+                    fprintf(stderr,"Whale missed press in clip %d at %d px, side %d, sunny %d, t %.3f\n",
+                            int(clip),h,dir,int(sunny),t);
+                    fprintf(stderr,"Pixel (%d,%d) RGBA %d %d %d %d\n",u,v,pixel[2],pixel[1],pixel[0],pixel[3]);
+                    return 6;
+                }
+                for(const auto& j:r.joints()) if(j.name==(dir<0?"Hand.L":"Hand.R")) {
+                    worst=std::max(worst,std::hypot(j.x-u,j.y-v));
+                    ++frames;
+                }
+            }
+        }
+    }
+    // At the work-area boundary, face visibility takes priority over full reach.
+    for(float x:{bounds.left,bounds.right-1}) for(float y:{bounds.top,bounds.bottom-1}) {
+        Follow follow;
+        Pointer p{x,y};
+        p.pressRight=true;
+        follow.tick(0,p,bounds,128,Look::Whale);
+        p.pressRight=false;
+        auto pet=follow.tick(.08,p,bounds,128,Look::Whale);
+        if(!r.draw(pet.pose,{218,218,128,0,0,true,true})) return 3;
+        placeStrike(pet,r.joints(),218,1,bounds);
+        if(r.joints().size()!=2 || std::abs(pet.x-x)>68 || std::abs(pet.y-y)>68 ||
+           pet.x<bounds.left+67 || pet.x>bounds.right-67 ||
+           pet.y<bounds.top+67 || pet.y>bounds.bottom-67) return 8;
+    }
+    printf("%d whale strike frames, max contact error %.3f px\n",frames,worst);
+    return frames!=360 || worst>1.f;
+}
+
 int catAppearanceAudit(Renderer& r) {
     r.setLook(Look::Cat);
     Pose pose;
@@ -390,7 +454,7 @@ int audit(Renderer& r,int stride) {
     }
     printf("%d frames, %d clipped, %d empty, %d non-premultiplied pixels\n",total,clipped,empty,invalid);
     const int appearance=catAppearanceAudit(r),contact=contactAudit(r),whale=whaleAudit(r);
-    return clipped||empty||invalid||appearance||contact||whale;
+    return clipped||empty||invalid||appearance||contact||whale||whaleContactAudit(r);
 }
 
 int wmain(int argc,wchar_t** argv) {
@@ -401,7 +465,7 @@ int wmain(int argc,wchar_t** argv) {
     }
     printf("%s\n",r.software()?"WARP":"Hardware Direct3D 11");
     if(argc<2) return 1;
-    if(!wcscmp(argv[1],L"--contact")) return contactAudit(r);
+    if(!wcscmp(argv[1],L"--contact")) return contactAudit(r) || whaleContactAudit(r);
     if(!wcscmp(argv[1],L"--audit")) return audit(r,argc>2?std::max(1,_wtoi(argv[2])):1);
     if(argc==3 && !wcscmp(argv[1],L"--icon")) return makeIcon(r,argv[2]);
     int clip=argc>2?_wtoi(argv[2]):0;

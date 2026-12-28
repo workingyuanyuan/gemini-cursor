@@ -7,7 +7,6 @@
 namespace {
 constexpr double sitAfter=4, dozeAfter=12, sleepAfter=22;
 constexpr double doubleClickWindow=.38, wheelBurstWindow=.22;
-constexpr double strikeWindup=.022, strikeImpact=4./60, strikeHold=.10, strikeRelease=.24;
 constexpr double maxStrikeAge=.23;
 constexpr float pointerClearanceX=.48f, pointerClearanceY=.56f;
 
@@ -120,6 +119,11 @@ int Follow::Axis::choose(double now, float negativeRoom, float positiveRoom, flo
 void Follow::queue(Clip clip, double now, float direction) {
     if (look_==Look::Cat)
         pendingCount_=0;
+    // A burst of taps should end with one cheer, not a backlog of cheers.
+    if (look_==Look::Whale && clip==Clip::Meow && pendingCount_ && pending_[pendingCount_-1].clip==clip) {
+        pending_[pendingCount_-1].at=now;
+        return;
+    }
     if (clip==Clip::Scroll && pendingCount_>0 && pending_[pendingCount_-1].clip==Clip::Scroll) {
         pending_[pendingCount_-1]={clip, now, direction};
         return;
@@ -195,6 +199,8 @@ Clip Follow::detectShake(double now, float elapsed, const Pointer& p, float heig
 void Follow::enter(Clip clip, double now, float direction) {
     Pose& pose=companion_.pose;
     pose.previous=pose.clip;
+    pose.previousStrikeSide=pose.strikeSide;
+    pose.strikeSide=0;
     previousAt_=clipAt_-phaseOffset_;
     pose.previousPhase=phaseAt(pose.previous, now-previousAt_, look_);
     // Carry the gait cycle across speed changes while starting a fresh blend.
@@ -253,8 +259,8 @@ void Follow::faceTravel(Point displacement, float elapsed, float height, bool sn
 }
 
 bool Follow::contactTarget(double now,float& x,float& y,bool incoming) const {
-    if(look_!=Look::Cat) return false;
-    const bool recovering=isStrike(companion_.pose.clip) && now<clipAt_+strikeRelease;
+    if(!tracksPress(look_)) return false;
+    const bool recovering=aimedStrike(look_,companion_.pose.clip) && now<clipAt_+strikeRelease;
     if(!recovering || now>=clipAt_+strikeHold) {
         for(const auto& strike:strikes_) {
             if(now-strike.at>maxStrikeAge) continue;
@@ -272,6 +278,7 @@ bool Follow::contactTarget(double now,float& x,float& y,bool incoming) const {
 
 Companion Follow::tick(double now, const Pointer& p, Region bounds, float height, Look look) {
     const bool cat=look==Look::Cat;
+    const bool aimed=tracksPress(look);
     if (initialized_ && look_!=look && (int(look_)>=humanLookCount || int(look)>=humanLookCount))
         *this=Follow{};
     look_=look;
@@ -299,7 +306,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     if (moved)
         movedAt_=now;
 
-    const bool synthesizePress=!cat || !p.rawButtons;
+    const bool synthesizePress=!aimed || !p.rawButtons;
     const bool pressLeft=p.pressLeft || (synthesizePress && p.left && !leftHeld_);
     const bool pressRight=p.pressRight || (synthesizePress && p.right && !rightHeld_);
     const bool pressMiddle=p.pressMiddle || (synthesizePress && p.middle && !middleHeld_);
@@ -328,33 +335,34 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         velocity_.y+=(vy-velocity_.y)*amount;
     }
 
-    const Point pressPoint=cat && p.hasPressPoint ? Point{p.pressX, p.pressY} : Point{p.x, p.y};
-    if (pressLeft || (cat && p.left && !leftHeld_)) {
+    const Point pressPoint=aimed && p.hasPressPoint ? Point{p.pressX, p.pressY} : Point{p.x, p.y};
+    if (pressLeft || (aimed && p.left && !leftHeld_)) {
         leftOrigin_=pressPoint;
         leftDownAt_=now;
         dragging_=false;
     }
-    if (cat) {
+    if (aimed) {
         // Preserve short button chords while preventing a long replay backlog.
         while (!strikes_.empty() && now-strikes_.front().at>maxStrikeAge)
             strikes_.pop_front();
         if (pressLeft) strikes_.push_back({Clip::Left,pressPoint,now});
         if (pressRight) strikes_.push_back({Clip::Right,pressPoint,now});
-        if (pressMiddle) strikes_.push_back({Clip::Both,pressPoint,now});
-    } else if (pressLeft) {
+        if (cat && pressMiddle) strikes_.push_back({Clip::Both,pressPoint,now});
+    }
+    if (!cat && pressLeft) {
         if (clickRecorded_ && now-lastClickAt_<=doubleClickWindow &&
-            std::hypot(p.x-lastClick_.x, p.y-lastClick_.y)<=std::max(5.f, .09f*height)) {
-            discardLeft(lastClickAt_);
+            std::hypot(pressPoint.x-lastClick_.x, pressPoint.y-lastClick_.y)<=std::max(5.f, .09f*height)) {
+            if(!aimed) discardLeft(lastClickAt_);
             queue(Clip::Meow, now);
             clickRecorded_=false;
         } else {
-            queue(Clip::Left, now);
-            lastClick_={p.x, p.y};
+            if(!aimed) queue(Clip::Left, now);
+            lastClick_=pressPoint;
             lastClickAt_=now;
             clickRecorded_=true;
         }
     }
-    if (!cat && pressRight)
+    if (!aimed && pressRight)
         queue(Clip::Right, now);
     if (!cat && pressMiddle)
         queue(Clip::Both, now);
@@ -372,8 +380,10 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     if (dragStarted) {
         dragging_=true;
         clickRecorded_=false;
-        if (!cat)
+        if (!aimed)
             discardLeft(leftDownAt_);
+        if (look==Look::Whale && pendingCount_ && pending_[pendingCount_-1].clip==Clip::Meow)
+            --pendingCount_;
     }
     if (!p.left)
         dragging_=false;
@@ -409,8 +419,8 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     companion_.entered=false;
     const double inactive=now-activeAt_;
     const double age=now-clipAt_;
-    const bool striking=cat && isStrike(pose.clip);
-    const bool doubleClick=pose.clip==Clip::Left && pendingCount_>0 && pending_[0].clip==Clip::Meow;
+    const bool striking=aimedStrike(look,pose.clip);
+    const bool doubleClick=!aimed && pose.clip==Clip::Left && pendingCount_>0 && pending_[0].clip==Clip::Meow;
     if (!strikes_.empty() && (!striking || now>=clipAt_+strikeHold)) {
         companion_.previousX=companion_.strikeX;
         companion_.previousY=companion_.strikeY;
@@ -418,12 +428,13 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         companion_.strikeX=strikes_.front().target.x;
         companion_.strikeY=strikes_.front().target.y;
         strikes_.pop_front();
-        pendingCount_=0;
+        if(cat) pendingCount_=0;
     } else if (active && (pose.clip==Clip::Sleep || pose.clip==Clip::Doze)) {
         enter(Clip::Wake, now);
     } else if (!oneShot(pose.clip) || age>=info(pose.clip).seconds || doubleClick ||
-               (!cat && dragStarted && pose.clip==Clip::Left) ||
-               (striking && (dragging_ || pendingCount_>0) && age>=strikeRelease)) {
+               (!aimed && dragStarted && pose.clip==Clip::Left) ||
+               (striking && age>=strikeRelease &&
+                (dragging_ || pendingCount_>0 || (look==Look::Whale && gait_!=Clip::Idle)))) {
         const auto end=pending_.begin()+pendingCount_;
         pendingCount_=static_cast<std::size_t>(std::remove_if(pending_.begin(), end,
             [now, cat](const Gesture& gesture) { return now-gesture.at>(cat ? .35 : 2.65); })-pending_.begin());
@@ -454,13 +465,13 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     const double clipAge=now-clipAt_;
     pose.phase=phaseAt(pose.clip, clipAge+phaseOffset_, look_);
     pose.previousPhase=phaseAt(pose.previous, now-previousAt_, look_);
-    const bool catStrike=cat && isStrike(pose.clip);
-    const float blendTime=catStrike ? .025f : oneShot(pose.clip) ? .10f : .17f;
+    const bool activeStrike=aimedStrike(look,pose.clip);
+    const float blendTime=activeStrike ? .025f : oneShot(pose.clip) ? .10f : .17f;
     pose.blend=pose.clip==pose.previous && clipAt_==previousAt_ ? 1.f : smoothStep(clipAge/blendTime);
 
-    companion_.previousWeight=catStrike && isStrike(pose.previous)
+    companion_.previousWeight=activeStrike && aimedStrike(look,pose.previous)
         ? (1.f-pose.blend)*(1.f-smoothStep((now-previousAt_-strikeHold)/(strikeRelease-strikeHold))) : 0.f;
-    const float anchor=catStrike ? 1.f-smoothStep((clipAge-strikeHold)/(strikeRelease-strikeHold)) : 0.f;
+    const float anchor=activeStrike ? 1.f-smoothStep((clipAge-strikeHold)/(strikeRelease-strikeHold)) : 0.f;
     companion_.strikeWeight=anchor*smoothStep((clipAge-strikeWindup)/(strikeImpact-strikeWindup));
     const Point target{aim_.x+(companion_.strikeX-aim_.x)*anchor,
                        aim_.y+(companion_.strikeY-aim_.y)*anchor};
@@ -482,6 +493,8 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     // make the whale turn twice. Still switch sides when running out of room.
     const int sideX=horizontal_.choose(now, target.x-range.left, range.right-target.x, offsetX, height, look==Look::Whale?0:preferX);
     const int sideY=vertical_.choose(now, target.y-range.top, range.bottom-target.y, offsetY, height, look==Look::Whale?0:preferY);
+    if (look==Look::Whale && activeStrike && companion_.entered)
+        pose.strikeSide=-sideX;
     float goalX=std::clamp(target.x+(sideX>0 ? offsetX : -offsetX), range.left, range.right);
     float goalY=std::clamp(target.y+(sideY>0 ? offsetY : -offsetY), range.top, range.bottom);
     clearPointer(goalX, goalY, pointer.x, pointer.y, goalX, goalY, range, height);
@@ -517,7 +530,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
         // the viewer for contact when approaching from the other direction,
         // keeping the leading paw outside the torso's flat silhouette.
         const float facing=std::clamp(.98f*pose.gazeX,-.68f,.68f);
-        const float reach=catStrike ? smoothStep(clipAge/strikeImpact)*anchor : 0.f;
+        const float reach=activeStrike ? smoothStep(clipAge/strikeImpact)*anchor : 0.f;
         pose.yaw=facing-reach*std::max(0.f,facing-.24f);
     } else {
         pose.yaw+=(.58f*gx-pose.yaw)*turn;

@@ -70,7 +70,7 @@ ComPtr<ID2D1PathGeometry> buildPath(ID2D1Factory* factory,Path segments,bool clo
 // Screen-space arm joints relative to the shoulder, positive x points outwards.
 struct Arm {
     Point elbow{63,33}, hand{24,100};
-    float finger=0;
+    float finger=0, punch=0;
     void reach(Point end,Point wrist,float amount,float point=0) {
         elbow=mix(elbow,end,amount);
         hand=mix(hand,wrist,amount);
@@ -86,7 +86,7 @@ struct Action {
     Arm left,right;
 };
 
-Action sample(Clip clip,float t,const Pose& pose) {
+Action sample(Clip clip,float t,const Pose& pose,int strikeSide) {
     const float w=t*tau, s=sinf(w), c=cosf(w);
     const float sign=pose.gazeX<0?-1.f:1.f;
     const float effort=pulse(t,.01f,.26f,.6f,.96f);
@@ -143,24 +143,46 @@ Action sample(Clip clip,float t,const Pose& pose) {
         for(Arm* arm:{&a.left,&a.right}) arm->reach({55,84},{-40,142},settle);
         break;
     }
-    case Clip::Left: case Clip::Right: case Clip::Drag: {
-        bool chasing=clip==Clip::Drag;
-        float k=chasing?1.f:effort;
-        float dir=chasing?sign:(clip==Clip::Right?1.f:-1.f);
-        Arm& arm=dir<0?a.left:a.right;
-        float dy=chasing?pose.gazeY*85+20*s:-65.f+pose.gazeY*65;
-        arm.reach({105,19+dy*.45f},{218,dy},k,1);
-        a.tilt+=dir*k*6;
-        a.nod=-dir*k*11;
-        a.ears+=10*k;
-        a.tail+=11*k;
-        a.mouth=mix(a.mouth,.86f,k);
-        if(clip==Clip::Right) a.wink=pulse(t,.12f,.22f,.62f,.79f);
-        if(chasing) {
-            a.step=s*.78f;
-            a.skirt=4*s;
-            a.bob-=18-18*cosf(2*w);
-        }
+    case Clip::Left: case Clip::Right: {
+        // Anticipate, snap to contact in four frames, then spring back.
+        const bool heavy=clip==Clip::Right;
+        const float dir=strikeSide ? float(strikeSide) : (heavy?1.f:-1.f);
+        const float sec=t*info(clip).seconds;
+        const float ready=pulse(sec,0,.022f,.022f,.062f);
+        const float hit=pulse(sec,float(strikeWindup),float(strikeImpact),float(strikeHold),.26f);
+        const float kick=pulse(sec,.1f,.175f,.18f,.34f);
+        const float force=heavy?1.22f:1.f;
+        auto& arm=dir<0?a.left:a.right;
+        arm.punch=pulse(sec,float(strikeWindup),float(strikeImpact),float(strikeHold),.207f);
+        arm.reach({61,16},{32,-50},ready);
+        const float y=-70+210*pose.gazeY;
+        arm.reach({144,30+y*.46f},{274+24*force,y},hit);
+        arm.reach({64,48},{76,22},kick*(1-hit));
+        auto& other=dir<0?a.right:a.left;
+        other.reach({86,51},{18,20},hit);
+        a.tilt+=dir*force*(9*hit-5*ready-4*kick);
+        a.nod+=dir*(4*hit-8*kick);
+        a.bob+=force*(27*hit-14*kick-12*ready);
+        a.ears+=force*(15*hit-9*kick);
+        a.tail+=force*(-16*hit+12*kick);
+        a.curl+=dir*force*(-12*hit+11*kick);
+        a.skirt+=dir*6*hit;
+        a.mouth=mix(a.mouth,.91f,hit);
+        if(heavy) a.wink=pulse(sec,.027f,.06f,.165f,.275f);
+        break;
+    }
+    case Clip::Drag: {
+        Arm& arm=sign<0?a.left:a.right;
+        float dy=pose.gazeY*85+20*s;
+        arm.reach({105,19+dy*.45f},{218,dy},1,1);
+        a.tilt+=sign*6;
+        a.nod=-sign*11;
+        a.ears+=10;
+        a.tail+=11;
+        a.mouth=.86f;
+        a.step=s*.78f;
+        a.skirt=4*s;
+        a.bob-=18-18*cosf(2*w);
         break;
     }
     case Clip::Both:
@@ -228,10 +250,10 @@ Action sample(Clip clip,float t,const Pose& pose) {
 
 // Follow blends the joints of consecutive gestures, never the rendered pixels.
 Action motion(const Pose& pose) {
-    Action b=sample(pose.clip,pose.phase,pose);
+    Action b=sample(pose.clip,pose.phase,pose,pose.strikeSide);
     float k=pose.blend;
     if(k>=1) return b;
-    Action a=sample(pose.previous,pose.previousPhase,pose);
+    Action a=sample(pose.previous,pose.previousPhase,pose,pose.previousStrikeSide);
     for(auto p:{&Action::bob,&Action::tilt,&Action::lift,&Action::nod,&Action::turn,
                 &Action::step,&Action::jump,&Action::hair,&Action::tail,&Action::ears,
                 &Action::curl,&Action::skirt,&Action::blink,&Action::wink,&Action::mouth}) {
@@ -242,6 +264,7 @@ Action motion(const Pose& pose) {
         arm.elbow=mix((a.*p).elbow,arm.elbow,k);
         arm.hand=mix((a.*p).hand,arm.hand,k);
         arm.finger=mix((a.*p).finger,arm.finger,k);
+        arm.punch=mix((a.*p).punch,arm.punch,k);
     }
     if(k<.5f) b.face=a.face;
     return b;
@@ -304,6 +327,7 @@ struct Whale::Cache {
     ComPtr<ID2D1LinearGradientBrush> fringeShade, irisShade, lashShade, eyeShade, lipShade;
     Geom profileSkin, profileBrow, quarterSkin, quarterBrow, farSkin, farBrow;
     Geom glintStar, waitQ, sleepZ;
+    std::vector<JointPoint> contacts;
     Geom sitTailBase, sitTailLayer, sitBodyLayer;
     Geom sleepTailLayer, sleepBodyLayer;
     Geom dozeTailLayer, dozeBodyLayer;
@@ -722,8 +746,11 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 layer(cache.leftShoe);
             }
         }
+        Matrix shoulderAt(const Matrix& body,bool right) {
+            return Matrix::Scale(right?1.f:-1.f,1.f)*move(right?688.f:493.f,825)*body;
+        }
         void arm(const Matrix& body,const Arm& limb,bool right,bool upper,bool sunny=false) {
-            const auto shoulder=Matrix::Scale(right?1.f:-1.f,1.f)*move(right?688.f:493.f,825)*body;
+            const auto shoulder=shoulderAt(body,right);
             const auto e=limb.elbow,h=limb.hand;
             float dx=h.x-e.x,dy=h.y-e.y;
             auto& slot=cache.dynArm[right?1:0];
@@ -753,7 +780,7 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 return;
             }
             auto wrist=Matrix::Rotation(atan2f(-dx,dy)*360/tau)*move(h.x,h.y)*shoulder;
-            transform(wrist);
+            transform(Matrix::Scale(1+.56f*limb.punch,1+.32f*limb.punch)*wrist);
             // Cuff opening and the little mitten. The index finger unfolds on point.
             shape(cache.cuff,brush(BCuff),6);
             float tip=limb.finger*57;
@@ -1042,25 +1069,39 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             float t=pose.phase,w=t*tau;
             float k=pulse(t,.06f,.28f,.60f,.93f);
             switch(pose.clip) {
-            case Clip::Left: case Clip::Right: case Clip::Drag: {
-                bool drag=pose.clip==Clip::Drag;
-                bool right=pose.clip==Clip::Right || (drag && pose.gazeX>=0);
-                auto& arm=right?a.right:a.left;
-                auto m=Matrix::Scale(right?1.f:-1.f,1.f)*move(right?688.f:493.f,825)*body;
-                float theta=atan2f(arm.hand.y-arm.elbow.y,arm.hand.x-arm.elbow.x);
-                auto hand=rotate(theta*360/tau,0,0)*move(arm.hand.x,arm.hand.y)*m;
-                if(drag) {
-                    transform(hand);
-                    bubbleRaw(159+17*cosf(w),-18+10*sinf(w),39+6*sinf(w));
-                    bubbleRaw(214,25+22*cosf(w),15);
-                } else {
-                    glint(hand,154,-21,47*k);
-                    if(k>0.f) {
-                        transform(hand);
-                        bubbleRaw(210,21,17*k);
-                        bubbleRaw(144,-110,22*k);
-                    }
+            case Clip::Left: case Clip::Right: {
+                // A repeated tap can interrupt the previous splash during its hold.
+                const bool outgoing=pose.blend<1 && aimedStrike(Look::Whale,pose.previous);
+                const Clip clip=outgoing ? pose.previous : pose.clip;
+                const int side=outgoing ? pose.previousStrikeSide : pose.strikeSide;
+                const bool heavy=clip==Clip::Right;
+                const bool right=side ? side>0 : heavy;
+                const float sec=(outgoing ? pose.previousPhase : t)*info(clip).seconds;
+                const float strength=outgoing ? 1-pose.blend : 1.f;
+                const float flash=strength*pulse(sec,.052f,.067f,.097f,.19f);
+                const float spray=strength*pulse(sec,.056f,.084f,.12f,.24f);
+                if(spray<=0 && flash<=0) break;
+                const auto palm=(right?a.right:a.left).hand;
+                const auto m=move(palm.x,palm.y)*shoulderAt(body,right);
+                const float radius=70+79*ease(sec,.06f,.22f);
+                glint(m,heavy?99.f:84.f,-6,(heavy?67.f:52.f)*flash);
+                if(spray<=0) break;
+                for(int i=-1;i<=1;++i) {
+                    transform(rotate(i*52.f,0,0)*m);
+                    const float end=radius+(heavy?56:36)*spray;
+                    dc->DrawLine({radius,0},{end,0},brush(BSea),19*spray,round);
+                    dc->DrawLine({radius,0},{end,0},brush(BLight),11*spray,round);
+                    bubbleRaw(end+29,-5,(i==0?22.f:16.f)*spray);
                 }
+                break;
+            }
+            case Clip::Drag: {
+                const bool right=pose.gazeX>=0;
+                const auto& arm=right?a.right:a.left;
+                float theta=atan2f(arm.hand.y-arm.elbow.y,arm.hand.x-arm.elbow.x);
+                transform(rotate(theta*360/tau,0,0)*move(arm.hand.x,arm.hand.y)*shoulderAt(body,right));
+                bubbleRaw(159+17*cosf(w),-18+10*sinf(w),39+6*sinf(w));
+                bubbleRaw(214,25+22*cosf(w),15);
                 break;
             }
             case Clip::Both:
@@ -1191,6 +1232,14 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             }
             head(face,a.curl,a.ears);
             expression(face,a,pose);
+            if(aimedStrike(Look::Whale,pose.clip)) {
+                // Use the same transformed hand centers for desktop and scaled Studio playback.
+                for(bool side:{false,true}) {
+                    const auto& limb=side?a.right:a.left;
+                    const auto point=shoulderAt(body,side).TransformPoint(limb.hand);
+                    cache.contacts.push_back({-1,point.x,point.y,0,side?"Hand.R":"Hand.L"});
+                }
+            }
             arm(body,a.left,false,false,pose.sunny);
             arm(body,a.right,true,false,pose.sunny);
             if(effects) accents(pose,a,body,face,scene);
@@ -1263,6 +1312,8 @@ Whale::Whale(HINSTANCE module,ID3D11Device* device) {
 
 Whale::~Whale()=default;
 
+const std::vector<JointPoint>& Whale::contacts() const { return cache->contacts; }
+
 void Whale::releaseTargets() {
     if(cache) cache->clearTargets();
 }
@@ -1278,8 +1329,13 @@ void Whale::draw(ID3D11RenderTargetView* target,const Pose& pose,const Shot& sho
     float ratio=samples*shot.size/1188.f;
     auto scene=move(-625,-637)*Matrix::Scale(ratio,ratio)*move(.5f*shot.width*samples,.5f*shot.height*samples);
     try {
+        cache->contacts.clear();
         cache->drawActor(canvas.Get(),factory.Get(),illustration.Get(),round.Get(),
                          repose.Get(),turn.Get(),locks.Get(),pose,scene,shot.effects);
+        for(auto& point:cache->contacts) {
+            point.x/=samples;
+            point.y/=samples;
+        }
     } catch(...) {
         canvas->PopAxisAlignedClip();
         canvas->EndDraw();

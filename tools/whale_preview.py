@@ -19,8 +19,8 @@ CLIPS = [
     ('打盹', 60, .31, '靜置 12 秒'),
     ('熟睡', 120, .55, '靜置 22 秒'),
     ('伸懶腰', 45, .58, '喚醒'),
-    ('指這邊', 18, .36, '左鍵'),
-    ('眨眼指路', 18, .45, '右鍵'),
+    ('水花拍', 18, .08/.6, '左鍵'),
+    ('眨眼重拍', 18, .08/.6, '右鍵'),
     ('最強', 21, .45, '中鍵'),
     ('追泡泡', 30, .24, '按住左鍵拖曳'),
     ('想一想', 60, .28, '忙碌游標'),
@@ -66,7 +66,7 @@ def preview(temp, frames):
             (frames/f'{frame:04}.png').symlink_to(temp/f'{i}-{j % count:04}.png')
             frame += 1
         if i in (7, 8, 9, 12, 13, 14, 15):
-            sound = 'click' if i < 10 else 'bubble' if i == 13 else 'spin'
+            sound = 'pat' if i in (7, 8) else 'click' if i == 9 else 'bubble' if i == 13 else 'spin'
             cues.append((sound, round(1000 * start / FPS)))
         captions.append(f"drawtext=fontfile=/mnt/c/Windows/Fonts/msjhbd.ttc:fontsize=29:"
                         f"text='{control}   ·   {name}':fontcolor=0x24366a:x=(w-tw)/2:y=708:"

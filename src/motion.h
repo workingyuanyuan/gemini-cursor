@@ -35,13 +35,18 @@ inline constexpr ClipInfo clips[clipCount] = {
 constexpr const ClipInfo& info(Clip c) { return clips[static_cast<int>(c)]; }
 
 constexpr bool isStrike(Clip c) { return c==Clip::Left || c==Clip::Right || c==Clip::Both; }
+constexpr bool tracksPress(Look look) { return look==Look::Cat || look==Look::Whale; }
+constexpr bool aimedStrike(Look look,Clip clip) {
+    return tracksPress(look) && isStrike(clip) && (look==Look::Cat || clip!=Clip::Both);
+}
+inline constexpr double strikeWindup=.022, strikeImpact=4./60, strikeHold=.10, strikeRelease=.24;
 constexpr const wchar_t* clipName(Clip c,Look look) {
     if(look==Look::Cat && isStrike(c))
         return c==Clip::Left ? L"左爪拍" : c==Clip::Right ? L"右爪拍" : L"雙爪撲";
     if(look==Look::Whale) {
         switch(c) {
-        case Clip::Left:return L"指這邊";
-        case Clip::Right:return L"眨眼指路";
+        case Clip::Left:return L"水花拍";
+        case Clip::Right:return L"眨眼重拍";
         case Clip::Both:return L"最強";
         case Clip::Drag:return L"追泡泡";
         case Clip::Wait:return L"想一想";
@@ -59,7 +64,7 @@ constexpr float restIntro(Clip c) {
 }
 constexpr float poster(Clip c,Look look) {
     if(look==Look::Whale && c==Clip::Spin) return .15f;
-    return look==Look::Cat && isStrike(c) ? .08f/info(c).seconds : info(c).poster;
+    return aimedStrike(look,c) ? .08f/info(c).seconds : info(c).poster;
 }
 
 // Directional drawings for the whale's walk and run. Standalone clips travel left.
@@ -73,6 +78,8 @@ struct Pose {
     float lean=0; // Normalized lateral momentum [-1,1]
     float direction=1; // +1 / -1 for wheel rotation
     Facing facing=Facing::Left;
+    // Use the hand nearest the click. Zero selects the clip's default for standalone playback.
+    int strikeSide=0, previousStrikeSide=0;
     bool sunny=false; // 大肥魚's open smile and raised hands
 };
 struct Region { float left=0,top=0,right=0,bottom=0; };

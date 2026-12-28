@@ -809,7 +809,8 @@ bool Renderer::recover() {
 }
 const std::vector<JointPoint>& Renderer::joints() const {
     static const std::vector<JointPoint> none;
-    return self->look==Look::Whale ? none : self->current().projected;
+    if(self->look==Look::Whale) return self->whale ? self->whale->contacts() : none;
+    return self->current().projected;
 }
 const std::wstring& Renderer::error() const { return self->message; }
 bool Renderer::software() const { return self->warp; }
@@ -840,11 +841,14 @@ void placeStrike(Companion& pet,const std::vector<JointPoint>& joints,float side
     const float weight=previous ? pet.previousWeight : pet.strikeWeight;
     if(weight<=0) return;
     const Clip clip=previous ? pet.pose.previous : pet.pose.clip;
+    const int sideOfHit=previous ? pet.pose.previousStrikeSide : pet.pose.strikeSide;
     float x=0,y=0;
     int count=0;
     for(const auto& j:joints) {
         if((j.name=="Pad.R" && clip!=Clip::Right) ||
-           (j.name=="Pad.L" && clip!=Clip::Left)) {
+           (j.name=="Pad.L" && clip!=Clip::Left) ||
+           (j.name=="Hand.L" && sideOfHit<0) ||
+           (j.name=="Hand.R" && sideOfHit>0)) {
             x+=j.x; y+=j.y;
             ++count;
         }

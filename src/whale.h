@@ -21,5 +21,6 @@ public:
     Whale(HINSTANCE module,ID3D11Device* device);
     ~Whale();
     void draw(ID3D11RenderTargetView* target,const Pose& pose,const Shot& shot,int samples);
+    const std::vector<JointPoint>& contacts() const;
     void releaseTargets();
 };

@@ -29,6 +29,7 @@ constexpr int sizes[] = {80, 104, 128, 160, 200};
 bool poseEqual(const Pose& a, const Pose& b) {
     auto same = [](float u, float v) { return std::abs(u - v) <= 5e-5f; };
     if (a.clip != b.clip || a.facing != b.facing || a.sunny != b.sunny ||
+        a.strikeSide != b.strikeSide || a.previousStrikeSide != b.previousStrikeSide ||
         !same(a.phase, b.phase) || !same(a.blend, b.blend) ||
         !same(a.yaw, b.yaw) || !same(a.pitch, b.pitch) ||
         !same(a.gazeX, b.gazeX) || !same(a.gazeY, b.gazeY) ||
@@ -145,12 +146,13 @@ struct Desktop::State {
     HMONITOR monitor = nullptr;
     MONITORINFO area{};
     UINT dpi = 96, interval = 0;
-    struct CatClick {
+    struct Press {
         USHORT buttons = 0;
         float x = 0, y = 0;
     };
-    std::array<CatClick, 3> catClicks{};
-    size_t catClickHead = 0, catClickCount = 0;
+    Look pressLook = Look::Count;
+    std::array<Press, 3> presses{};
+    size_t pressHead = 0, pressCount = 0;
     double lastDrawAt = -1e9;
     float rawAccumX = 0, rawAccumY = 0;
     bool hasRendered = false;
@@ -206,7 +208,7 @@ struct Desktop::State {
         }
         invalidateCache();
         pending = {};
-        catClickHead = catClickCount = 0;
+        pressHead = pressCount = 0;
         rawAccumX = rawAccumY = 0;
         schedule(ms);
     }
@@ -215,7 +217,12 @@ struct Desktop::State {
         invalidateCache();
         nextCheck = 0;
         if (!prefs->hideFullscreen) hideUntil = 0;
-        if (prefs->look != Look::Cat) catClickHead = catClickCount = 0;
+        if (prefs->look != pressLook) {
+            pressHead = pressCount = 0;
+            // Monitor selection precedes tick(), so clear any old latched target here.
+            if (tracksPress(pressLook) || tracksPress(prefs->look)) follow = Follow{};
+            pressLook = prefs->look;
+        }
         syncRawInput();
         if (!prefs->visible || locked) pause(1000);
         else schedule(activeIntervalMs());
@@ -319,18 +326,18 @@ struct Desktop::State {
             pending.wheel = static_cast<SHORT>(mouse.usButtonData);
         constexpr USHORT pressMask = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
                                      RI_MOUSE_MIDDLE_BUTTON_DOWN;
-        if (prefs->look == Look::Cat && (buttons & pressMask)) {
+        if (tracksPress(prefs->look) && (buttons & pressMask)) {
             // The queued mouse message still has the press position after a cursor flick.
             const DWORD position = GetMessagePos();
             const float px = float(GET_X_LPARAM(position));
             const float py = float(GET_Y_LPARAM(position));
-            if (catClickCount == catClicks.size()) {
-                catClickHead = (catClickHead + 1) % catClicks.size();
-                --catClickCount;
+            if (pressCount == presses.size()) {
+                pressHead = (pressHead + 1) % presses.size();
+                --pressCount;
             }
-            catClicks[(catClickHead + catClickCount) % catClicks.size()] =
+            presses[(pressHead + pressCount) % presses.size()] =
                 {USHORT(buttons & pressMask), px, py};
-            ++catClickCount;
+            ++pressCount;
             rawAccumX = rawAccumY = 0;
             const double now = seconds();
             if (now - lastDrawAt >= activeIntervalSec()) {
@@ -410,13 +417,13 @@ struct Desktop::State {
         if (!rawRegistered) syncRawInput();
         POINT pos{};
         if (!GetCursorPos(&pos)) return pause(220);
-        const bool cat = prefs->look == Look::Cat;
-        if (!cat) catClickHead = catClickCount = 0;
+        const bool aimed = tracksPress(prefs->look);
+        pressLook = prefs->look;
         POINT target = pos;
-        const bool hasCatClick = cat && catClickCount > 0;
-        float tx = hasCatClick ? catClicks[catClickHead].x : pending.pressX;
-        float ty = hasCatClick ? catClicks[catClickHead].y : pending.pressY;
-        if (cat && (follow.contactTarget(now, tx, ty, hasCatClick) || hasCatClick))
+        const bool hasPress = aimed && pressCount > 0;
+        float tx = hasPress ? presses[pressHead].x : pending.pressX;
+        float ty = hasPress ? presses[pressHead].y : pending.pressY;
+        if (aimed && (follow.contactTarget(now, tx, ty, hasPress) || hasPress))
             target = {std::lround(tx), std::lround(ty)};
         if (!updateMonitor(target) || blocked(now)) return pause(220);
         if (service.inStudio()) return pause(250);
@@ -439,12 +446,12 @@ struct Desktop::State {
         const int height = MulDiv(prefs->height, int(dpi), 96);
         const int side = 2 * ((17 * height + 19) / 20);
         Companion pet{};
-        if (cat && catClickCount > 0) {
+        if (hasPress) {
             bool entered = false;
-            while (catClickCount > 0) {
-                const CatClick click = catClicks[catClickHead];
-                catClickHead = (catClickHead + 1) % catClicks.size();
-                --catClickCount;
+            while (pressCount > 0) {
+                const Press click = presses[pressHead];
+                pressHead = (pressHead + 1) % presses.size();
+                --pressCount;
                 Pointer step = p;
                 step.pressLeft = (click.buttons & RI_MOUSE_LEFT_BUTTON_DOWN) != 0;
                 step.pressRight = (click.buttons & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0;
@@ -465,7 +472,7 @@ struct Desktop::State {
         if (!surface.resize(side)) return pause(500);
         if (resized) invalidateCache();
         const bool cue = pet.entered && prefs->sound;
-        if (cat && cue) service.cue(pet.pose.clip);
+        if (aimed && cue) service.cue(pet.pose.clip);
 
         const LONG destX = std::lround(pet.x) - side / 2;
         const LONG destY = std::lround(pet.y) - side / 2;
@@ -500,7 +507,7 @@ struct Desktop::State {
             shown = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                                  SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) != FALSE;
         }
-        if (!cat && cue) service.cue(pet.pose.clip);
+        if (!aimed && cue) service.cue(pet.pose.clip);
         const bool settled = fullySkipped &&
             pet.pose.blend >= 1.f &&
             (pet.pose.clip == Clip::Sit || pet.pose.clip == Clip::Doze) &&

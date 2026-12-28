@@ -128,6 +128,7 @@ struct Studio::State {
                 pose.blend==o.pose.blend && pose.yaw==o.pose.yaw &&
                 pose.pitch==o.pose.pitch && pose.gazeX==o.pose.gazeX &&
                 pose.gazeY==o.pose.gazeY && pose.lean==o.pose.lean &&
+                pose.strikeSide==o.pose.strikeSide && pose.previousStrikeSide==o.pose.previousStrikeSide &&
                 pose.direction==o.pose.direction && pose.facing==o.pose.facing && pose.sunny==o.pose.sunny;
         }
     } lastStageKey;
@@ -732,7 +733,7 @@ struct Studio::State {
             return;
         }
         float side=stageDraw.side, cx=stageDraw.cx, cy=stageDraw.cy, step=stageDraw.step;
-        if(inPlay && !demo && prefs->look==Look::Cat) {
+        if(inPlay && !demo && tracksPress(prefs->look)) {
             auto displayed=pet;
             placeStrike(displayed,stageJoints,side,step,playBounds());
             cx=displayed.x; cy=displayed.y;
@@ -1125,11 +1126,11 @@ struct Studio::State {
         invalidate();
     }
     void updatePlay(double now) {
-        const bool cat=prefs->look==Look::Cat;
         auto previous=pet.pose.clip;
         pet=experiment.tick(now,probe,playBounds(),float(demoHeight),prefs->look);
         if(demo && now-demoAt>info(*demo).seconds) demo.reset();
-        if(!demo && pet.entered && (cat || previous!=pet.pose.clip)) sound(pet.pose.clip,cat);
+        const bool repeat=aimedStrike(prefs->look,pet.pose.clip);
+        if(!demo && pet.entered && (repeat || previous!=pet.pose.clip)) sound(pet.pose.clip,repeat);
         probe.pressLeft=probe.pressRight=probe.pressMiddle=false;
         probe.hasPressPoint=false;
         probe.wheel=0;
@@ -1206,7 +1207,7 @@ struct Studio::State {
             probe.pressLeft|=swapped?pressRight:pressLeft;
             probe.pressRight|=swapped?pressLeft:pressRight;
             probe.pressMiddle|=pressMiddle;
-            if(prefs->look==Look::Cat && (pressLeft || pressRight || pressMiddle)) {
+            if(tracksPress(prefs->look) && (pressLeft || pressRight || pressMiddle)) {
                 // Consume this edge before the next message can overwrite its position.
                 updatePlay(clockTime());
                 syncTimer();

@@ -54,5 +54,5 @@ private:
     std::unique_ptr<Impl> self;
 };
 
-// Translate the rendered overlay, keeping the pressed paw on the captured point.
+// Translate the rendered overlay, keeping the paw or hand on the captured point.
 void placeStrike(Companion& pet,const std::vector<JointPoint>& joints,float side,float pixelScale,Region bounds);

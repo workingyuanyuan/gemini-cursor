@@ -228,7 +228,7 @@ struct Audio {
         bool noStop=false;
         switch(clip) {
         case Clip::Left:case Clip::Right:case Clip::Both:
-            if(look==Look::Cat) wav=pat;
+            if(aimedStrike(look,clip)) wav=pat;
             else { wav=click; noStop=true; }
             break;
         case Clip::Spin:case Clip::Tumble:case Clip::Scroll:wav=spin;break;
@@ -237,7 +237,7 @@ struct Audio {
         }
         if(!wav) return;
         generation->fetch_add(1,std::memory_order_relaxed);
-        // Restart the click sample on each cat strike so its peak follows the paw.
+        // Restart the click sample on each strike so its peak follows contact.
         PlaySoundW(static_cast<LPCWSTR>(wav),nullptr,SND_MEMORY|SND_ASYNC|SND_NODEFAULT|
                    (noStop ? SND_NOSTOP : 0));
         played=true;
@@ -290,7 +290,7 @@ int run(HINSTANCE module,bool openStudio) {
     services.draw=[&](Companion& pet,int side,int height,Region bounds,uint8_t* dst,RECT& dirty) {
         gpu.setLook(prefs.look);
         const bool ok=gpu.drawInto(pet.pose,{side,side,float(height),0,.055f,true,true},dst,size_t(side)*4,&dirty);
-        if(ok && prefs.look==Look::Cat)
+        if(ok && tracksPress(prefs.look))
             placeStrike(pet,gpu.joints(),float(side),1.f,bounds);
         return ok;
     };
