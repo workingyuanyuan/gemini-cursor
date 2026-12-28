@@ -3,6 +3,17 @@
 #include <algorithm>
 
 namespace art {
+namespace {
+bool buildPolygon(ID2D1Factory* factory,std::initializer_list<Point> points,ComPtr<ID2D1PathGeometry>& out) {
+    ComPtr<ID2D1GeometrySink> sink;
+    if(!points.size() || FAILED(factory->CreatePathGeometry(&out)) || FAILED(out->Open(&sink))) return false;
+    sink->BeginFigure(*points.begin(),D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(points.begin()+1,static_cast<UINT32>(points.size()-1));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    return SUCCEEDED(sink->Close());
+}
+}
+
 bool Typeface::start() {
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,shapes.GetAddressOf())) ||
         FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
@@ -10,7 +21,21 @@ bool Typeface::start() {
     D2D1_STROKE_STYLE_PROPERTIES p=D::StrokeStyleProperties();
     p.startCap=p.endCap=D2D1_CAP_STYLE_ROUND;
     p.lineJoin=D2D1_LINE_JOIN_ROUND;
-    return SUCCEEDED(shapes->CreateStrokeStyle(p,nullptr,0,&smooth));
+    if(FAILED(shapes->CreateStrokeStyle(p,nullptr,0,&smooth))) return false;
+
+    constexpr float sw=.27f;
+    if(!buildPolygon(shapes.Get(),{{0,-1.14f},{sw,-sw},{1,0},{sw,sw},{0,1.14f},
+                                   {-sw,sw},{-1,0},{-sw,-sw}},starUnit)) return false;
+    const Point c{0,0},n{0,-1.1f},e{1,0},s{0,1.1f},w{-1,0};
+    const Point ne{.28f,-.28f},nw{-.28f,-.28f},se{.28f,.28f},swp{-.28f,.28f};
+    const std::initializer_list<Point> facets[8]={
+        {c,n,ne},{c,ne,e},{c,e,se},{c,se,s},
+        {c,s,swp},{c,swp,w},{c,w,nw},{c,nw,n}
+    };
+    for(int i=0;i<8;++i) {
+        if(!buildPolygon(shapes.Get(),facets[i],prismFacets[i])) return false;
+    }
+    return true;
 }
 IDWriteTextFormat* Typeface::style(float size,int weight,bool center,bool latin) {
     const int key=int(std::round(size*10))*10000+weight*4+center*2+latin;
@@ -25,10 +50,14 @@ IDWriteTextFormat* Typeface::style(float size,int weight,bool center,bool latin)
     }
     return f.Get();
 }
-Canvas::Canvas(Typeface& f,ID2D1RenderTarget* target): resources(f),rt(target) {
-    rt->CreateSolidColorBrush(color(0),&brush);
+Canvas::Canvas(Typeface& f,ID2D1RenderTarget* target,ID2D1SolidColorBrush* sharedBrush)
+    : resources(f),brush(sharedBrush),rt(target) {
+    if(!brush && rt) {
+        rt->CreateSolidColorBrush(color(0),&ownedBrush);
+        brush=ownedBrush.Get();
+    }
 }
-ID2D1Brush* Canvas::pen(Color c) { if(brush) brush->SetColor(c); return brush.Get(); }
+ID2D1Brush* Canvas::pen(Color c) { if(brush) brush->SetColor(c); return brush; }
 void Canvas::rect(Rect r,Color c,float radius) {
     if(radius>0) rt->FillRoundedRectangle(D::RoundedRect(r,radius,radius),pen(c));
     else rt->FillRectangle(r,pen(c));
@@ -85,22 +114,31 @@ void Canvas::halo(float x,float y,float rx,float ry,Color middle) {
         rt->FillEllipse(D::Ellipse({x,y},rx,ry),grad.Get());
 }
 void Canvas::star(float x,float y,float size,Color c) {
-    float w=.27f*size;
-    path({{x,y-size*1.14f},{x+w,y-w},{x+size,y},{x+w,y+w},{x,y+size*1.14f},
-          {x-w,y+w},{x-size,y},{x-w,y-w}},c);
+    if(!resources.starUnit) return;
+    D::Matrix3x2F old;
+    rt->GetTransform(&old);
+    rt->SetTransform(D::Matrix3x2F::Scale(size,size)*D::Matrix3x2F::Translation(x,y)*old);
+    rt->FillGeometry(resources.starUnit.Get(),pen(c));
+    rt->SetTransform(old);
 }
 void Canvas::prism(float x,float y,float r) {
     star(x,y,r*1.09f,color(0x5542ba));
-    Point c{x,y},n{x,y-r*1.1f},e{x+r,y},s{x,y+r*1.1f},w{x-r,y};
-    Point ne{x+r*.28f,y-r*.28f},nw{x-r*.28f,y-r*.28f},se{x+r*.28f,y+r*.28f},sw{x-r*.28f,y+r*.28f};
-    path({c,n,ne},color(0xc6a6ff)); path({c,ne,e},color(0xf194ec));
-    path({c,e,se},color(0x9a64fb)); path({c,se,s},color(0x6064fc));
-    path({c,s,sw},color(0x5299fc)); path({c,sw,w},color(0x4ad9ef));
-    path({c,w,nw},color(0x7daeff)); path({c,nw,n},color(0xa392ff));
+    static constexpr unsigned facetColors[8]={
+        0xc6a6ff,0xf194ec,0x9a64fb,0x6064fc,
+        0x5299fc,0x4ad9ef,0x7daeff,0xa392ff
+    };
+    D::Matrix3x2F old;
+    rt->GetTransform(&old);
+    rt->SetTransform(D::Matrix3x2F::Scale(r,r)*D::Matrix3x2F::Translation(x,y)*old);
+    for(int i=0;i<8;++i) {
+        if(resources.prismFacets[i])
+            rt->FillGeometry(resources.prismFacets[i].Get(),pen(color(facetColors[i])));
+    }
+    rt->SetTransform(old);
     star(x,y,r*.46f,color(0xffffff,.92f));
 }
-void Canvas::image(ID2D1Bitmap* b,Rect r,float opacity) {
-    if(b) rt->DrawBitmap(b,r,opacity,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+void Canvas::image(ID2D1Bitmap* b,Rect r,float opacity,const Rect* src) {
+    if(b) rt->DrawBitmap(b,r,opacity,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,src);
 }
 ComPtr<ID2D1Bitmap> Canvas::bitmap(const uint8_t* px,int w,int h) {
     ComPtr<ID2D1Bitmap> b;

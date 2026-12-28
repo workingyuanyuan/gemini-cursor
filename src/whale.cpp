@@ -736,17 +736,22 @@ void Whale::draw(ID3D11RenderTargetView* target,const Pose& pose,const Shot& sho
     check(canvas->CreateBitmapFromDxgiSurface(surface.Get(),&props,&output),"Whale target");
     canvas->SetTarget(output.Get());
     canvas->BeginDraw();
+    canvas->SetTransform(Matrix::Identity());
     canvas->Clear(D::ColorF(0,0.f));
+    canvas->PushAxisAlignedClip(D::RectF(0,0,float(shot.width*samples),float(shot.height*samples)),
+                                D2D1_ANTIALIAS_MODE_ALIASED);
     Painter g{canvas.Get(),factory.Get(),paint.Get(),illustration.Get(),round.Get(),repose.Get(),turn.Get(),locks.Get()};
     float ratio=samples*shot.size/1188.f;
     auto scene=move(-625,-637)*Matrix::Scale(ratio,ratio)*move(.5f*shot.width*samples,.5f*shot.height*samples);
     try {
         g.actor(pose,scene,shot.effects);
     } catch(...) {
+        canvas->PopAxisAlignedClip();
         canvas->EndDraw();
         canvas->SetTarget(nullptr);
         throw;
     }
+    canvas->PopAxisAlignedClip();
     auto result=canvas->EndDraw();
     canvas->SetTarget(nullptr);
     check(result,"Whale draw");
