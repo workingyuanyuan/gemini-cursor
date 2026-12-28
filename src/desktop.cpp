@@ -27,7 +27,7 @@ constexpr int sizes[] = {80, 104, 128, 160, 200};
 
 bool poseEqual(const Pose& a, const Pose& b) {
     auto same = [](float u, float v) { return std::abs(u - v) <= 5e-5f; };
-    if (a.clip != b.clip || !same(a.phase, b.phase) || !same(a.blend, b.blend) ||
+    if (a.clip != b.clip || a.facing != b.facing || !same(a.phase, b.phase) || !same(a.blend, b.blend) ||
         !same(a.yaw, b.yaw) || !same(a.pitch, b.pitch) ||
         !same(a.gazeX, b.gazeX) || !same(a.gazeY, b.gazeY) ||
         !same(a.lean, b.lean) || !same(a.direction, b.direction))

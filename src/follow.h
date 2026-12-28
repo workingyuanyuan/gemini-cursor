@@ -30,12 +30,14 @@ private:
     void discardLeft(double at);
     Clip detectShake(double now, float elapsed, const Pointer& p, float height);
     void enter(Clip clip, double now, float direction=1);
+    void faceTravel(Point displacement, float elapsed, float height, bool snap);
 
     Companion companion_;
     Region bounds_;
     float height_=0;
-    Point raw_, aim_, velocity_, leftOrigin_, lastClick_;
+    Point raw_, aim_, velocity_, travel_, leftOrigin_, lastClick_;
     double lastTick_=0, activeAt_=0, movedAt_=0, clipAt_=0, previousAt_=0;
+    double phaseOffset_=0;
     double lastClickAt_=0, leftDownAt_=0, lastWheelAt_=0, shakeReadyAt_=0;
     float wheelDirection_=1;
     Axis horizontal_, vertical_;

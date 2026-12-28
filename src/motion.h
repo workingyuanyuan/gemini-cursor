@@ -62,6 +62,9 @@ constexpr float poster(Clip c,Look look) {
     return look==Look::Cat && isStrike(c) ? .08f/info(c).seconds : info(c).poster;
 }
 
+// Directional drawings for the whale's walk and run. Standalone clips travel left.
+enum class Facing : uint8_t { Front, LeftQuarter, Left, Back, Right, RightQuarter };
+
 // Rates are in seconds, angles in radians. x faces screen-right. A phase of 1 is the last frame.
 struct Pose {
     Clip clip=Clip::Idle, previous=Clip::Idle;
@@ -69,6 +72,7 @@ struct Pose {
     float yaw=0, pitch=0, gazeX=0, gazeY=0;
     float lean=0; // Normalized lateral momentum [-1,1]
     float direction=1; // +1 / -1 for wheel rotation
+    Facing facing=Facing::Left;
 };
 struct Region { float left=0,top=0,right=0,bottom=0; };
 struct Pointer {

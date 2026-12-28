@@ -286,6 +286,17 @@ struct Whale::Cache {
     Geom sleepTailLayer, sleepBodyLayer;
     Geom dozeTailLayer, dozeBodyLayer;
 
+    // The three drawings share a sheet, but each has its own hem, shoe and tail pivots.
+    struct Travel {
+        float center;
+        Point tailBase;
+        Geom body, tail;
+        struct Foot { float x; Geom shoe; } farFoot, nearFoot;
+    };
+    Travel profile{}, quarter{}, back{};
+    ComPtr<ID2D1BitmapBrush> travelArt;
+    Geom stocking, sideBodice, sideApron, apronEdge, sideSeam, bentArm;
+
     // Immutable solid color brushes (eliminates per-draw SetColor mutations).
     std::array<ComPtr<ID2D1SolidColorBrush>,BrushCount> brushes{};
 
@@ -464,6 +475,40 @@ struct Whale::Cache {
         mouthOuter=closed({{548,654},{574,661,618,657,641,651},
               {644,733,550,738,548,654}});
         mouthInner=closed({{557,681},{575,671,609,665,633,681},{618,720,574,728,557,681}});
+
+        // Separate the shoes just under the hem. The profile has a single
+        // visible shoe in the original, so both legs share that drawing.
+        stocking=closed({{-25,-49},{25,-49},{25,20},{-25,20}});
+        auto shoe=closed({{978,640},{1056,640},{1056,710},{955,710},{955,668},{978,658}});
+        // Overlap each fluke and its tail stock at the narrow joint. The
+        // remaining tail stays with the hair, including the space between curls.
+        profile={1034,{1274,525},
+            closed({{876,15},{1282,15},{1282,400},{1236,412},{1237,479},{1262,517},
+                    {1347,525},{1359,660},{1060,660},{1058,628},{1029,639},{991,639},
+                    {962,633},{875,644}}),
+            closed({{1237,412},{1359,412},{1359,532},{1259,532},{1250,493},{1237,480}}),
+            {1019,shoe},{1019,shoe}};
+        quarter={358,{605,526},
+            closed({{127,15},{695,15},{695,389},{570,395},{561,459},{567,485},
+                    {588,521},{695,522},{695,660},{436,660},{432,626},{368,639},
+                    {299,639},{263,630},{127,633}}),
+            closed({{569,402},{695,402},{695,534},{584,534},{578,494},{562,452}}),
+            {314,closed({{282,639},{347,639},{348,707},{260,707},{260,655},{282,655}})},
+            {404,closed({{369,639},{437,639},{447,705},{367,705}})}};
+        back={1794,{1554,528},
+            closed({{1500,15},{2056,15},{2056,658},{1881,632},{1843,639},
+                    {1767,639},{1718,631},{1710,660},{1467,660},{1467,522},
+                    {1580,520},{1600,469},{1598,418},{1500,407}}),
+            closed({{1467,404},{1599,404},{1599,475},{1580,533},{1467,533}}),
+            {1750,closed({{1718,640},{1788,640},{1788,706},{1707,706}})},
+            {1844,closed({{1809,640},{1877,640},{1894,706},{1809,706}})}};
+        // Restore the dress behind the swinging arm in the side view.
+        sideBodice=closed({{986,486},{1008,443},{1032,448},{1059,467},
+                    {1078,501,1045,517,1036,518},{1057,540},{991,545},{979,518}});
+        sideSeam=open({{1035,451},{1009,466,1004,496,1036,518},{1058,530,1086,562,1097,584}});
+        sideApron=closed({{957,494},{985,494},{1017,520,1014,571,970,575},{936,549}});
+        apronEdge=open({{982,490},{1018,520,1014,571,970,575}});
+        bentArm=open({{1024,464},{1051,477},{1008,517}});
 
         // Accents & Nap
         glintStar=closed({{0,-48},{6,-12,10,-8,36,0},{10,6,6,15,0,48},
@@ -884,7 +929,59 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             default:break;
             }
         }
+        void travel(const Pose& pose,const Matrix& scene) {
+            const bool side=pose.facing==Facing::Left || pose.facing==Facing::Right;
+            const bool away=pose.facing==Facing::Back;
+            const bool mirror=pose.facing==Facing::Right || pose.facing==Facing::RightQuarter;
+            const auto& view=side?cache.profile:away?cache.back:cache.quarter;
+            // Keep the same supporting leg when changing speed, and ease the
+            // stride length, bounce and arm swing into the new gait together.
+            float run=pose.clip==Clip::Run?1.f:0.f;
+            if(pose.previous==Clip::Walk || pose.previous==Clip::Run)
+                run=mix(pose.previous==Clip::Run?1.f:0.f,run,pose.blend);
+            const float t=tau*pose.phase, stride=sinf(t), swing=cosf(t);
+            const float bounce=mix(11.f,28.f,run)*stride*stride;
+            const float tilt=away?2.5f*stride:(side?-1.f:-.55f)*(mix(2.f,7.f,run)+1.5f*sinf(2*t));
+            auto base=move(-view.center,-699)*Matrix::Scale(mirror?-1.75f:1.75f,1.75f)*
+                      move(625,1231)*scene;
+            auto body=rotate(tilt,view.center,592)*move(0,-bounce)*base;
+            auto sheet=cache.travelArt.Get();
+            transform(rotate(mix(6.f,10.f,run)*sinf(2*t-.8f),view.tailBase.x,view.tailBase.y)*body);
+            fill(view.tail,sheet);
+            // Feet pass each other on the ground and lift on the return stroke.
+            // The far shoe is behind the near one, including on the mirrored pass.
+            for(float sign:{-1.f,1.f}) {
+                const auto& foot=sign<0?view.farFoot:view.nearFoot;
+                float dx=sign*stride*(side?1.f:away?.09f:.34f)*mix(42.f,65.f,run);
+                float lift=std::max(0.f,-sign*swing)*mix(19.f,30.f,run);
+                float kick=sign*stride*mix(16.f,26.f,run)*(side?1.f:away?.1f:.4f);
+                auto ankle=rotate(-kick,foot.x,664)*move(dx,-lift-bounce*.42f)*base;
+                transform(move(foot.x,643)*ankle);
+                shape(cache.stocking,brush(BSock),4);
+                transform(ankle);
+                fill(foot.shoe,sheet);
+            }
+            transform(body);
+            fill(view.body,sheet);
+            if(side) {
+                fill(cache.sideBodice,brush(BSkirtBase));
+                stroke(cache.sideSeam,4);
+                fill(cache.sideApron,brush(BSock));
+                stroke(cache.apronEdge,4);
+                const auto sleeve=rotate(mix(32.f,52.f,run)*stride-18,1024,464)*body;
+                transform(sleeve);
+                stroke(cache.bentArm,51,BInk);
+                stroke(cache.bentArm,44,BSleeve);
+                transform(Matrix::Scale(.56f,.56f)*rotate(47,0,0)*move(1002,521)*sleeve);
+                shape(cache.cuff,brush(BCuff),6);
+                shape(cache.restMitten,brush(BSkin),6,BMittenOut);
+            }
+        }
         void actor(const Pose& pose,const Matrix& scene,bool effects) {
+            if((pose.clip==Clip::Walk || pose.clip==Clip::Run) && pose.facing!=Facing::Front) {
+                travel(pose,scene);
+                return;
+            }
             if((pose.clip==Clip::Sit && pose.phase>=.08f) || pose.clip==Clip::Doze || pose.clip==Clip::Sleep) {
                 nap(pose,scene,effects);
                 return;
@@ -978,6 +1075,7 @@ Whale::Whale(HINSTANCE module,ID3D11Device* device) {
     check(canvas->CreateLinearGradientBrush(D::LinearGradientBrushProperties({0,558},{0,1049}),
                                            ramp.Get(),&locks),"Whale hair");
     cache=std::make_unique<Cache>(factory.Get(),canvas.Get());
+    check(canvas->CreateBitmapBrush(turn.Get(),&cache->travelArt),"Whale travel layers");
 }
 
 Whale::~Whale()=default;

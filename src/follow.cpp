@@ -25,6 +25,10 @@ bool oneShot(Clip clip) {
     }
 }
 
+bool travelClip(Clip clip) {
+    return clip==Clip::Walk || clip==Clip::Run;
+}
+
 float smoothStep(double progress) {
     const float t=static_cast<float>(std::clamp(progress, 0., 1.));
     return t*t*(3.f-2.f*t);
@@ -191,8 +195,11 @@ Clip Follow::detectShake(double now, float elapsed, const Pointer& p, float heig
 void Follow::enter(Clip clip, double now, float direction) {
     Pose& pose=companion_.pose;
     pose.previous=pose.clip;
-    pose.previousPhase=phaseAt(pose.previous, now-clipAt_, look_);
-    previousAt_=clipAt_;
+    previousAt_=clipAt_-phaseOffset_;
+    pose.previousPhase=phaseAt(pose.previous, now-previousAt_, look_);
+    // Carry the gait cycle across speed changes while starting a fresh blend.
+    phaseOffset_=look_==Look::Whale && travelClip(pose.previous) && travelClip(clip)
+        ? static_cast<double>(pose.previousPhase)*info(clip).seconds : 0;
     clipAt_=now;
     pose.clip=clip;
     pose.phase=0;
@@ -200,6 +207,49 @@ void Follow::enter(Clip clip, double now, float direction) {
     if (clip==Clip::Scroll)
         pose.direction=direction;
     companion_.entered=true;
+}
+
+void Follow::faceTravel(Point displacement, float elapsed, float height, bool snap) {
+    Pose& pose=companion_.pose;
+    if (snap || !travelClip(pose.clip)) {
+        travel_={};
+        pose.facing=Facing::Front;
+        return;
+    }
+    if (elapsed<=0)
+        return;
+
+    constexpr float minTravelSpeed=.05f;
+    const Point measured{displacement.x/(elapsed*height), displacement.y/(elapsed*height)};
+    const float speed=std::hypot(measured.x, measured.y);
+    const float previousSpeed=std::hypot(travel_.x, travel_.y);
+    const float alignment=travel_.x*measured.x+travel_.y*measured.y;
+    // Follow a clear reversal immediately. Filter smaller turns and ignore near-stationary drift.
+    if (speed<.35f && !travelClip(pose.previous) && pose.blend<.5f) {
+        // Start the first step in the input direction while the follower is still
+        // settling from its previous move or pinned against a screen edge.
+        travel_={velocity_.x/height,velocity_.y/height};
+    } else if (previousSpeed<minTravelSpeed || (speed>2*minTravelSpeed && alignment<-.5f*speed*previousSpeed)) {
+        travel_=measured;
+    } else {
+        const float amount=easing(elapsed, .04f);
+        travel_.x+=(measured.x-travel_.x)*amount;
+        travel_.y+=(measured.y-travel_.y)*amount;
+    }
+    if (std::hypot(travel_.x, travel_.y)<minTravelSpeed)
+        return;
+
+    // Use wider exit angles for vertical and quarter poses to avoid flickering at their boundaries.
+    const float x=std::abs(travel_.x);
+    const bool left=travel_.x<0;
+    const Facing vertical=travel_.y<0 ? Facing::Back : Facing::Front;
+    const Facing quarter=left ? Facing::LeftQuarter : Facing::RightQuarter;
+    if (x<std::abs(travel_.y)*(pose.facing==vertical ? .46f : .31f))
+        pose.facing=vertical;
+    else if (travel_.y>x*(pose.facing==quarter ? .44f : .62f))
+        pose.facing=quarter;
+    else
+        pose.facing=left ? Facing::Left : Facing::Right;
 }
 
 bool Follow::contactTarget(double now,float& x,float& y,bool incoming) const {
@@ -343,9 +393,14 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     lastTick_=now;
 
     const float speed=std::hypot(velocity_.x, velocity_.y);
+    // Walk even on a slow, deliberate move. Keep stepping as the follower
+    // coasts to a stop, but never turn idle cursor noise into a new gait.
+    const bool whaleMoving=look==Look::Whale && !snap &&
+        ((now-movedAt_<=.10 && speed>.065f*height) ||
+         (gait_!=Clip::Idle && (now-movedAt_<.08 || std::hypot(travel_.x,travel_.y)>.065f)));
     if (speed>(gait_==Clip::Run ? 1.85f : 2.80f)*height)
         gait_=Clip::Run;
-    else if (speed>(gait_==Clip::Idle ? .29f : .16f)*height)
+    else if (speed>(gait_==Clip::Idle ? .29f : .16f)*height || whaleMoving)
         gait_=Clip::Walk;
     else
         gait_=Clip::Idle;
@@ -397,7 +452,7 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     while (strikes_.size()>2)
         strikes_.pop_front();
     const double clipAge=now-clipAt_;
-    pose.phase=phaseAt(pose.clip, clipAge, look_);
+    pose.phase=phaseAt(pose.clip, clipAge+phaseOffset_, look_);
     pose.previousPhase=phaseAt(pose.previous, now-previousAt_, look_);
     const bool catStrike=cat && isStrike(pose.clip);
     const float blendTime=catStrike ? .025f : oneShot(pose.clip) ? .10f : .17f;
@@ -423,8 +478,10 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
     const int preferX=anchor<1.f && speedX>.85f*height && speedX>=.68f*speedY ? (velocity_.x>0 ? -1 : 1) : 0;
     const int preferY=cat ? -1 :
         (speedY>1.20f*height && speedY>=.90f*speedX ? (velocity_.y>0 ? -1 : 1) : 0);
-    const int sideX=horizontal_.choose(now, target.x-range.left, range.right-target.x, offsetX, height, preferX);
-    const int sideY=vertical_.choose(now, target.y-range.top, range.bottom-target.y, offsetY, height, preferY);
+    // Don't cross the pointer on every reversal. The resulting short detour would
+    // make the whale turn twice. Still switch sides when running out of room.
+    const int sideX=horizontal_.choose(now, target.x-range.left, range.right-target.x, offsetX, height, look==Look::Whale?0:preferX);
+    const int sideY=vertical_.choose(now, target.y-range.top, range.bottom-target.y, offsetY, height, look==Look::Whale?0:preferY);
     float goalX=std::clamp(target.x+(sideX>0 ? offsetX : -offsetX), range.left, range.right);
     float goalY=std::clamp(target.y+(sideY>0 ? offsetY : -offsetY), range.top, range.bottom);
     clearPointer(goalX, goalY, pointer.x, pointer.y, goalX, goalY, range, height);
@@ -439,11 +496,15 @@ Companion Follow::tick(double now, const Pointer& p, Region bounds, float height
                (companion_.y-pointer.y)*(offsetFromPointerY>0 ? 1.f : -1.f)<clearY) {
         goalX=aroundPointer(companion_.x, goalX, pointer.x, clearX, range.left, range.right);
     }
+    const Point oldPosition{companion_.x, companion_.y};
     const float distance=std::hypot(goalX-companion_.x, goalY-companion_.y);
     const float follow=snap ? 1.f : easing(elapsed, distance>1.6f*height ? .060f : .12f);
     companion_.x=std::clamp(companion_.x+(goalX-companion_.x)*follow, range.left, range.right);
     companion_.y=std::clamp(companion_.y+(goalY-companion_.y)*follow, range.top, range.bottom);
     clearPointer(companion_.x, companion_.y, pointer.x, pointer.y, goalX, goalY, range, height);
+    // Offsets and pointer clearance can send the companion against the pointer's direction.
+    if (look_==Look::Whale)
+        faceTravel({companion_.x-oldPosition.x, companion_.y-oldPosition.y}, elapsed, height, snap);
 
     const float attention=pose.clip==Clip::Sleep ? .12f : pose.clip==Clip::Doze ? .45f : 1.f;
     const float gx=attention*std::clamp((target.x-companion_.x)/(.75f*height), -1.f, 1.f);

@@ -17,7 +17,7 @@
 using namespace art;
 namespace {
 constexpr int width=1600,height=900,fps=60;
-constexpr int count=21*fps;
+constexpr int count=31*fps;
 constexpr float rad=.01745329252f;
 constexpr Region trackingBounds{64,130,width-64,height-130};
 float ease(float t,float a,float b) {
@@ -139,16 +139,31 @@ struct Film {
         else cue=L"按兩下左鍵";
         pet=follow.tick(t,mouse,trackingBounds,214,Look::Cat);
     }
-    void tracking(Canvas& g,float t) {
-        const auto title=std::wstring(L"游標跟隨     ／     ")+lookNames[int(Look::Cat)];
+    void whaleInputs(int n) {
+        // Exercise the same follow and direction changes as the desktop.
+        float t=float(n)/fps;
+        mouse={};
+        mouse.x=1220-460*ease(t,.3f,1.8f)-484*ease(t,1.8f,2.6f)
+                    +966*ease(t,2.85f,4.25f)-211*ease(t,6.3f,7.7f);
+        mouse.y=474-330*ease(t,4.55f,6.05f)+185*ease(t,6.3f,7.7f)+159*ease(t,7.9f,9.1f);
+        if(t<2.85f) cue=L"向左移動";
+        else if(t<4.55f) cue=L"向右折返";
+        else if(t<6.3f) cue=L"向上移動";
+        else if(t<7.9f) cue=L"斜向左下";
+        else if(t<9.3f) cue=L"向下移動";
+        else cue=L"停下滑鼠";
+        pet=follow.tick(t,mouse,trackingBounds,214,Look::Whale);
+    }
+    void tracking(Canvas& g,float t,Look look) {
+        const auto title=std::wstring(L"游標跟隨     ／     ")+lookNames[int(look)];
         scene(g,title.c_str(),true);
         constexpr int side=364;
-        auto b=model(g,Look::Cat,pet.pose,side,214,0,true);
+        auto b=model(g,look,pet.pose,side,214,0,true);
         auto displayed=pet;
-        placeStrike(displayed,gpu.joints(),side,1.f,trackingBounds);
+        if(look==Look::Cat) placeStrike(displayed,gpu.joints(),side,1.f,trackingBounds);
         g.image(b.Get(),box(std::round(displayed.x)-side/2,std::round(displayed.y)-side/2,side,side));
         float x=mouse.x,y=mouse.y,age=t-ping;
-        if(age>=0 && age<.45f) {
+        if(look==Look::Cat && age>=0 && age<.45f) {
             float r=8+93*ease(age,0,.45f);
             g.ring(x,y,r,r,color(0xc9b5ff,1-age/.45f),3);
         }
@@ -163,7 +178,7 @@ struct Film {
         g.line(middle-215,captionY-14,middle+215,captionY-14,color(0x9184c8,.45f),1.f);
         g.text(cue,box(middle-274,captionY,240,56),24,color(0xeeeaff),600,true);
         g.prism(middle,captionY+27,13);
-        g.text(clipName(pet.pose.clip,Look::Cat),box(middle+34,captionY,240,56),24,color(0xc1beff),700,true);
+        g.text(clipName(pet.pose.clip,look),box(middle+34,captionY,240,56),24,color(0xc1beff),700,true);
     }
     void rig(Canvas& g,float t) {
         scene(g,L"骨架     ／     16 組動作");
@@ -207,12 +222,13 @@ struct Film {
         Canvas g(type,target.Get());
         const float t=float(n)/fps;
         if(t<6) styleStudy(g,t);
-        else if(t<14) tracking(g,t-6);
-        else rig(g,t-14);
+        else if(t<14) tracking(g,t-6,Look::Cat);
+        else if(t<24) tracking(g,t-14,Look::Whale);
+        else rig(g,t-24);
         if(progress) g.rect(box(0,height-4,width*(float(n+1)/count),4),color(0x9d82f7));
         if(FAILED(target->EndDraw()) ||
            FAILED(surface->CopyPixels(nullptr,width*4,UINT(pixels.size()),pixels.data()))) return false;
-        if(t>=6 && t<14) {
+        if(t>=6 && t<24) {
             // Static, low-amplitude luminance dither on the night background.
             // Keep the character, lettering and bright effects clean.
             for(size_t i=0;i<pixels.size();i+=4) {
@@ -238,6 +254,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!film.init()) return 3;
         for(int n=0;n<count;++n) {
             if(n>=6*fps && n<14*fps) film.inputs(n-6*fps);
+            if(n>=14*fps && n<24*fps) film.whaleInputs(n-14*fps);
             if(frame>=0 && frame!=n) continue;
             if(!film.render(n,frame<0)) return 4;
             if(frame>=0) {

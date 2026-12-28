@@ -143,6 +143,126 @@ void locomotion() {
     verifyClear(result, sim.p, sim.size);
 }
 
+void whaleLocomotion() {
+    struct Direction { float x, y; Facing facing; };
+    const Direction directions[]={
+        {-1, 0, Facing::Left}, {1, 0, Facing::Right},
+        {0, -1, Facing::Back}, {0, 1, Facing::Front},
+        {-1, 1, Facing::LeftQuarter}, {1, 1, Facing::RightQuarter},
+        {-1, -1, Facing::Left}, {1, -1, Facing::Right}
+    };
+    constexpr double frame=1./60;
+    for (const auto& direction : directions) {
+        for (const float speed : {1.f, 8.f}) {
+            Simulation sim;
+            sim.look=Look::Whale;
+            CHECK(sim.tick().pose.facing==Facing::Front);
+            Companion result;
+            for (int i=0; i<34; ++i) {
+                sim.p.x+=speed*direction.x;
+                sim.p.y+=speed*direction.y;
+                result=sim.tick(frame);
+            }
+            CHECK(result.pose.clip==(speed==1.f ? Clip::Walk : Clip::Run));
+            CHECK(result.pose.facing==direction.facing);
+        }
+    }
+
+    Simulation sim;
+    sim.look=Look::Whale;
+    auto previous=sim.tick();
+    bool spedUp=false, slowedDown=false, sawOppositeTravel=false;
+    for (int i=0; i<75; ++i) {
+        const float dx=i<32 ? -8.f : 8.f;
+        sim.p.x+=dx;
+        const auto result=sim.tick(frame);
+        if ((result.pose.clip==Clip::Walk && previous.pose.clip==Clip::Run) ||
+            (result.pose.clip==Clip::Run && previous.pose.clip==Clip::Walk)) {
+            CHECK(result.entered && near(result.pose.phase, result.pose.previousPhase));
+            spedUp|=result.pose.clip==Clip::Run;
+            slowedDown|=result.pose.clip==Clip::Walk;
+        }
+        if (dx>0 && result.x<previous.x-1 && result.pose.clip!=Clip::Idle) {
+            // The companion can backtrack while moving to the other side of the pointer.
+            CHECK(result.pose.facing==Facing::Left);
+            sawOppositeTravel=true;
+        }
+        previous=result;
+    }
+    CHECK(spedUp && slowedDown && sawOppositeTravel);
+    CHECK(previous.pose.clip==Clip::Run && previous.pose.facing==Facing::Right);
+    sim.p.pressLeft=true;
+    auto result=sim.tick(frame);
+    CHECK(result.pose.clip==Clip::Left && result.pose.facing==Facing::Front);
+    result=sim.tick(1.);
+    CHECK(result.pose.clip==Clip::Idle && result.pose.facing==Facing::Front);
+    for (int i=0; i<34; ++i) {
+        sim.p.x-=8;
+        result=sim.tick(frame);
+    }
+    CHECK(result.pose.clip==Clip::Run && result.pose.facing==Facing::Left);
+    sim.size=160;
+    result=sim.tick(frame);
+    CHECK(result.pose.clip==Clip::Idle && result.pose.facing==Facing::Front);
+
+    // Slow travel still needs a gait at 30 Hz. When the mouse stops, the
+    // body must finish catching up before returning to the front-facing pose.
+    for(float pixels:{1.f,15.f}) {
+        Simulation coast;
+        coast.look=Look::Whale;
+        coast.tick();
+        for(int i=0; i<40; ++i) {
+            coast.p.x-=pixels;
+            result=coast.tick(1./30);
+            if(i>=5) {
+                CHECK(result.pose.clip==(pixels==1.f?Clip::Walk:Clip::Run));
+                CHECK(result.pose.facing==Facing::Left);
+            }
+        }
+        for(int i=0; i<30 && result.pose.clip!=Clip::Idle; ++i)
+            result=coast.tick(1./30);
+        CHECK(result.pose.clip==Clip::Idle && result.pose.facing==Facing::Front);
+        CHECK(std::abs(result.x-coast.tick(.5).x)<1.5f);
+    }
+
+    // A single reversal in open space must not produce a second, spurious turn
+    // when the follower changes its offset relative to the pointer.
+    Simulation reverse;
+    reverse.look=Look::Whale;
+    reverse.tick();
+    int turns=0;
+    Facing facing=Facing::Left;
+    for(int i=0; i<80; ++i) {
+        reverse.p.x+=i<30 ? -8.f : 8.f;
+        result=reverse.tick(frame);
+        verifyClear(result, reverse.p, reverse.size);
+        CHECK(result.pose.facing==Facing::Left || result.pose.facing==Facing::Right);
+        if(result.pose.facing!=facing) ++turns;
+        facing=result.pose.facing;
+    }
+    CHECK(turns==1);
+
+    // The same shallow diagonal jitter keeps the existing pose near the boundary.
+    for (const bool quarter : {false, true}) {
+        Simulation jitter;
+        jitter.look=Look::Whale;
+        jitter.tick();
+        const Facing expected=quarter ? Facing::RightQuarter : Facing::Right;
+        for (int i=0; i<16; ++i) {
+            jitter.p.x+=1;
+            jitter.p.y+=quarter ? 1.f : 0.f;
+            result=jitter.tick(frame);
+        }
+        CHECK(result.pose.clip==Clip::Walk && result.pose.facing==expected);
+        for (int i=0; i<30; ++i) {
+            jitter.p.x+=1;
+            jitter.p.y+=i%2==0 ? .67f : .39f;
+            result=jitter.tick(frame);
+            CHECK(result.pose.clip==Clip::Walk && result.pose.facing==expected);
+        }
+    }
+}
+
 void clicksAndDragging() {
     Simulation sim;
     sim.tick();
@@ -418,6 +538,7 @@ void shaking(bool hard) {
 int main() {
     positioning();
     locomotion();
+    whaleLocomotion();
     clicksAndDragging();
     catPositionAndContact();
     catPreemption();

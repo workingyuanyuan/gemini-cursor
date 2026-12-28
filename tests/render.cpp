@@ -184,6 +184,33 @@ int whaleAudit(Renderer& r) {
     const int gaze=changed(left,px);
     staleJoints|=!r.joints().empty();
 
+    // The face should move to the leading side. Identical front-facing
+    // frames would pass a clipping audit even when travel was sideways.
+    for(Clip clip:{Clip::Walk,Clip::Run}) {
+        Pose gait;
+        gait.clip=clip;
+        gait.phase=.25f;
+        for(Facing facing:{Facing::Left,Facing::Right,Facing::Back}) {
+            gait.facing=facing;
+            px=draw(gait);
+            if(!px) return 3;
+            int cheeks=0,offset=0;
+            for(int y=side/2-20;y<side/2+6;++y) for(int x=0;x<side;++x) {
+                const auto* p=px+4*(y*side+x);
+                if(p[3]>240 && p[2]>210 && p[2]>p[1]+12 && p[1]>140 && p[0]>120) {
+                    ++cheeks;
+                    offset+=x-side/2;
+                }
+            }
+            const int sign=facing==Facing::Left?-1:1;
+            if(facing==Facing::Back ? cheeks>3 : (cheeks<25 || sign*offset<cheeks*4)) {
+                fprintf(stderr,"Wrong whale heading in clip %d facing %d: %d cheek pixels, offset %d\n",
+                        int(clip),int(facing),cheeks,offset);
+                return 5;
+            }
+        }
+    }
+
     r.setLook(Look::Cat);
     px=draw(idle);
     if(!px) return 3;
@@ -206,10 +233,13 @@ int audit(Renderer& r,int stride) {
         for(int j=0;j<lookCount;++j) {
             r.setLook(Look(j));
             const bool whale=Look(j)==Look::Whale;
+            const bool travel=whale && (Clip(i)==Clip::Walk || Clip(i)==Clip::Run);
+            const int views=travel?6:whale?3:Look(j)==Look::Cat?10:9;
             for(int k=0;k<n;k+=stride) {
                 Pose pose;pose.clip=Clip(i);pose.phase=float(k)/n;
-                for(int q=0;q<(whale?3:(Look(j)==Look::Cat?10:9));++q) {
-                    if(q && k%(stride*6)!=0 && !(Look(j)==Look::Cat && isStrike(pose.clip))) break;
+                for(int q=0;q<views;++q) {
+                    if(q && !travel && k%(stride*6)!=0 && !(Look(j)==Look::Cat && isStrike(pose.clip))) break;
+                    if(travel) pose.facing=Facing(q);
                     if(whale && q) {
                         pose.gazeX=pose.lean=pose.direction=q==1?-1.f:1.f;
                         pose.gazeY=-pose.gazeX;

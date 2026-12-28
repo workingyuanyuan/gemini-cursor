@@ -127,7 +127,7 @@ struct Studio::State {
                 pose.blend==o.pose.blend && pose.yaw==o.pose.yaw &&
                 pose.pitch==o.pose.pitch && pose.gazeX==o.pose.gazeX &&
                 pose.gazeY==o.pose.gazeY && pose.lean==o.pose.lean &&
-                pose.direction==o.pose.direction;
+                pose.direction==o.pose.direction && pose.facing==o.pose.facing;
         }
     } lastStageKey;
     struct StageDrawInfo {
