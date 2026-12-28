@@ -94,11 +94,11 @@ int run(HINSTANCE module,bool openStudio) {
         return 3;
     }
     DesktopServices services;
-    services.draw=[&](Companion& pet,int side,int height,Region bounds) {
-        const auto* frame=gpu.draw(pet.pose,{side,side,float(height),0,.055f,true,true});
-        if(frame && prefs.look==Look::Cat)
+    services.draw=[&](Companion& pet,int side,int height,Region bounds,uint8_t* dst,RECT& dirty) {
+        const bool ok=gpu.drawInto(pet.pose,{side,side,float(height),0,.055f,true,true},dst,size_t(side)*4,&dirty);
+        if(ok && prefs.look==Look::Cat)
             placeStrike(pet,gpu.joints(),float(side),1.f,bounds);
-        return frame;
+        return ok;
     };
     services.showStudio=[&]{studio.show();};
     services.inStudio=[&]{return studio.containsPointer();};

@@ -18,6 +18,10 @@ public:
     ~Renderer();
     bool init(HINSTANCE instance,bool forceSoftware=false);
     const uint8_t* draw(const Pose& pose, const Shot& view);
+    // Render directly into caller-owned premultiplied BGRA8 memory.
+    // When dirty is non-null, pixels outside *dirty are assumed already zero
+    // and *dirty is updated to the written bounding box.
+    bool drawInto(const Pose& pose, const Shot& view, uint8_t* dstPixels, size_t dstPitch, RECT* dirty=nullptr);
     const std::vector<JointPoint>& joints() const;
     const std::wstring& error() const;
     bool software() const;

@@ -35,8 +35,8 @@ if "%~1"=="looks" (
   appearance.exe || exit /b 1
   exit /b 0
 )
-for %%s in (skinVertex canvasVertex) do fxc /nologo /WX /Ges /O3 /T vs_5_0 /E %%s /Fo %%s.cso ..\src\shading.hlsl || exit /b 1
-for %%s in (pigment finish) do fxc /nologo /WX /Ges /O3 /T ps_5_0 /E %%s /Fo %%s.cso ..\src\shading.hlsl || exit /b 1
+for %%s in (skinVertex skinVertexCat canvasVertex) do fxc /nologo /WX /Ges /O3 /T vs_5_0 /E %%s /Fo %%s.cso ..\src\shading.hlsl || exit /b 1
+for %%s in (pigment pigmentCat finishHuman finishCat finishWhale) do fxc /nologo /WX /Ges /O3 /T ps_5_0 /E %%s /Fo %%s.cso ..\src\shading.hlsl || exit /b 1
 rc /nologo /I ..\src /fo gemini.res ..\src\gemini.rc || exit /b 1
 set "RENDER=..\src\follow.cpp ..\src\renderer.cpp ..\src\whale.cpp ..\src\export.cpp gemini.res"
 if "%~1"=="showcase" (
