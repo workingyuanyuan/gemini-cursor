@@ -1,6 +1,6 @@
 #pragma once
 #include <cstdint>
-#include <d2d1.h>
+#include <d2d1_1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 #include <cmath>
@@ -26,9 +26,11 @@ inline float midY(Rect r) { return (r.top+r.bottom)*.5f; }
 inline Rect inset(Rect r,float v) { return {r.left+v,r.top+v,r.right-v,r.bottom-v}; }
 
 struct Typeface {
-    ComPtr<ID2D1Factory> shapes;
+    ComPtr<ID2D1Factory1> shapes;
     ComPtr<IDWriteFactory> fonts;
     ComPtr<ID2D1StrokeStyle> smooth;
+    ComPtr<ID2D1PathGeometry> starUnit;
+    ComPtr<ID2D1PathGeometry> prismFacets[8];
     std::map<int,ComPtr<IDWriteTextFormat>> styles;
     bool start();
     IDWriteTextFormat* style(float size, int weight, bool center,bool latin);
@@ -36,11 +38,12 @@ struct Typeface {
 
 class Canvas {
     Typeface& resources;
-    ComPtr<ID2D1SolidColorBrush> brush;
+    ComPtr<ID2D1SolidColorBrush> ownedBrush;
+    ID2D1SolidColorBrush* brush=nullptr;
     ID2D1Brush* pen(Color c);
 public:
     ID2D1RenderTarget* rt;
-    Canvas(Typeface& f, ID2D1RenderTarget* target);
+    Canvas(Typeface& f, ID2D1RenderTarget* target, ID2D1SolidColorBrush* sharedBrush=nullptr);
     void rect(Rect r,Color c,float radius=0);
     void border(Rect r,float radius,Color c,float w=1);
     void dot(float x,float y,float rx,Color c,float ry=0);
@@ -52,7 +55,7 @@ public:
     void halo(float x,float y,float rx,float ry,Color middle);
     void star(float x,float y,float size,Color c);
     void prism(float x,float y,float size);
-    void image(ID2D1Bitmap* b,Rect r,float opacity=1);
+    void image(ID2D1Bitmap* b,Rect r,float opacity=1,const Rect* src=nullptr);
     ComPtr<ID2D1Bitmap> bitmap(const uint8_t* px,int w,int h);
 };
 }

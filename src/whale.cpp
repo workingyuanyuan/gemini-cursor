@@ -292,8 +292,8 @@ struct Whale::Cache {
     // Last-used dynamic arm geometry per side (eliminates churn on Wait / plateaus / paused Studio).
     std::array<DynamicArmSlot,2> dynArm{};
 
-    // Cached D2D1 surface wrappers for up to 3 persistent D3D11 targets (desktop, studio, thumb).
-    std::array<TargetSlot,3> targets{};
+    // Cached D2D1 surface wrappers for the renderer's pooled targets, one per slot.
+    std::array<TargetSlot,Renderer::TargetSlotCount> targets{};
     size_t nextSlot=0;
 
     Cache(ID2D1Factory* factory,ID2D1DeviceContext* dc) {
@@ -988,17 +988,22 @@ void Whale::draw(ID3D11RenderTargetView* target,const Pose& pose,const Shot& sho
     auto* output=cache->targetFor(canvas.Get(),target);
     canvas->SetTarget(output);
     canvas->BeginDraw();
+    canvas->SetTransform(Matrix::Identity());
     canvas->Clear(D::ColorF(0,0.f));
+    canvas->PushAxisAlignedClip(D::RectF(0,0,float(shot.width*samples),float(shot.height*samples)),
+                                D2D1_ANTIALIAS_MODE_ALIASED);
     float ratio=samples*shot.size/1188.f;
     auto scene=move(-625,-637)*Matrix::Scale(ratio,ratio)*move(.5f*shot.width*samples,.5f*shot.height*samples);
     try {
         cache->drawActor(canvas.Get(),factory.Get(),illustration.Get(),round.Get(),
                          repose.Get(),turn.Get(),locks.Get(),pose,scene,shot.effects);
     } catch(...) {
+        canvas->PopAxisAlignedClip();
         canvas->EndDraw();
         canvas->SetTarget(nullptr);
         throw;
     }
+    canvas->PopAxisAlignedClip();
     auto result=canvas->EndDraw();
     canvas->SetTarget(nullptr);
     check(result,"Whale draw");

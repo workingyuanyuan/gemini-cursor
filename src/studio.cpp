@@ -2,20 +2,23 @@
 #include "drawing.h"
 #include "follow.h"
 #include "export.h"
+#include <d3d11.h>
+#include <dxgi1_5.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <commdlg.h>
-#include <wincodec.h>
 #include <wtsapi32.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cwchar>
 #include <optional>
 
 #pragma comment(lib,"dwmapi.lib")
 #pragma comment(lib,"comdlg32.lib")
+#pragma comment(lib,"dxgi.lib")
 #pragma comment(lib,"wtsapi32.lib")
 using namespace art;
 namespace {
@@ -95,12 +98,47 @@ struct Studio::State {
     std::function<void()> onLeave;
 
     Typeface style;
-    ComPtr<ID2D1HwndRenderTarget> target;
-    ComPtr<ID2D1Bitmap> thumbnails[clipCount], film[samples],stageBitmap, looks[lookCount];
+    ComPtr<ID2D1Device> d2dDevice;
+    ComPtr<ID2D1DeviceContext> d2dContext;
+    ComPtr<ID2D1SolidColorBrush> solidBrush;
+    ComPtr<IDXGISwapChain1> swapChain;
+    ComPtr<ID2D1Bitmap1> backBuffer;
+    UINT swapW=0, swapH=0;
+    bool swapTearing=false;
+    uint64_t lastDeviceGen=0;
+
+    ComPtr<ID2D1Bitmap1> thumbnails[clipCount], film[samples], stageBitmap, looks[lookCount];
+    ComPtr<ID3D11Texture2D> stageTexture, previewTexture;
+    ComPtr<ID2D1Bitmap1> previewWrapper;
+    std::vector<JointPoint> stageJoints;
+
+    struct StageKey {
+        Look look=Look::Count;
+        Pose pose{};
+        int resolution=0;
+        float size=0, yaw=0, pitch=0;
+        bool valid=false;
+        bool operator==(const StageKey& o) const {
+            return valid && o.valid &&
+                look==o.look && resolution==o.resolution && size==o.size &&
+                yaw==o.yaw && pitch==o.pitch &&
+                pose.clip==o.pose.clip && pose.previous==o.pose.previous &&
+                pose.phase==o.pose.phase && pose.previousPhase==o.pose.previousPhase &&
+                pose.blend==o.pose.blend && pose.yaw==o.pose.yaw &&
+                pose.pitch==o.pose.pitch && pose.gazeX==o.pose.gazeX &&
+                pose.gazeY==o.pose.gazeY && pose.lean==o.pose.lean &&
+                pose.direction==o.pose.direction;
+        }
+    } lastStageKey;
+    struct StageDrawInfo {
+        float side=0, cx=0, cy=0, step=1;
+        int resolution=0;
+    } stageDraw;
+    bool stageFailed=false;
+
     Look lastLook=Look::Mist, viewLook=Look::Mist;
     static float defaultYaw(Look look) { return look==Look::Cat?-39.f:-8.f; }
     LookMenu menu=LookMenu::Closed;
-    int stagePixels=0;
     float W=designW,H=designH,scale=1,split=407;
     Rect stage{}, timeline{};
     float lastX=0,lastY=0;
@@ -111,7 +149,7 @@ struct Studio::State {
     bool modal=false, rightCapture=false, classRegistered=false, locked=false, wtsRegistered=false;
     UINT timerInterval=0;
     WPARAM carriedButtons=0;
-    double tickAt=0,toastAt=0,lastSound=0,retryPaintAt=0;
+    double tickAt=0,toastAt=0,lastSound=0,retryPaintAt=0,retryTilesAt=0;
     std::wstring toast;
     std::vector<RegionHit> hit;
     Follow experiment;
@@ -121,25 +159,55 @@ struct Studio::State {
     std::optional<Clip> demo;
     double demoAt=0;
 
-    void resetImages() {
+    void releaseSwapChain() {
+        if(d2dContext) d2dContext->SetTarget(nullptr);
+        backBuffer.Reset();
+        if(swapChain) {
+            swapChain.Reset();
+            // Flip-model destruction is deferred. Finish it before this window gets a new chain.
+            if(auto* ctx=renderer->d3dContext()) { ctx->ClearState(); ctx->Flush(); }
+        }
+        swapW=swapH=0;
+        swapTearing=false;
+    }
+    void releaseSurfaceWrappers() {
+        stageBitmap.Reset();
+        stageTexture.Reset();
+        previewWrapper.Reset();
+        previewTexture.Reset();
+        lastStageKey.valid=false;
+    }
+    void releaseAllD2D() {
+        releaseSwapChain();
+        releaseSurfaceWrappers();
         for(auto& b:thumbnails) b.Reset();
         for(auto& b:looks) b.Reset();
         resetFilm();
-        stageBitmap.Reset();
-        stagePixels=0;
+        stageJoints.clear();
+        solidBrush.Reset();
+        if(d2dContext) d2dContext->SetTarget(nullptr);
+        d2dContext.Reset();
+        d2dDevice.Reset();
+        lastDeviceGen=0;
+    }
+    void resetLookImages() {
+        for(auto& b:thumbnails) b.Reset();
+        resetFilm();
+        lastStageKey.valid=false;
+        stageJoints.clear();
     }
     void resetFilm() { for(auto& b:film) b.Reset(); }
     void invalidate() { if(hwnd && IsWindowVisible(hwnd)) InvalidateRect(hwnd,nullptr,FALSE); }
     void syncTimer(std::optional<bool> showing=std::nullopt) {
         if(!hwnd) { timerInterval=0; return; }
         const bool visible=showing.value_or(IsWindowVisible(hwnd)!=FALSE) && !IsIconic(hwnd);
-        const bool active=visible && !locked && (playing || inPlay || !toast.empty() || retryPaintAt!=0);
+        const bool active=visible && !locked && (playing || inPlay || !toast.empty() || retryPaintAt!=0 || hasPendingTiles());
         if(!active) {
             if(timerInterval!=0) { KillTimer(hwnd,1); timerInterval=0; }
             return;
         }
         UINT delay=renderer->software()?63:16;
-        if(inPlay && !demo.has_value() && toast.empty() && retryPaintAt==0) {
+        if(inPlay && !demo.has_value() && toast.empty() && retryPaintAt==0 && !hasPendingTiles()) {
             const UINT floorMs=renderer->software()?32:16;
             delay=std::max(floorMs,UINT(1000/std::clamp(pet.fps,1,60)-1));
         }
@@ -151,6 +219,255 @@ struct Studio::State {
     bool flatLook() const { return prefs->look==Look::Whale; }
     float viewYaw() const { return flatLook()?0.f:yaw*rad; }
     float viewPitch() const { return flatLook()?0.f:pitch*rad; }
+    bool hasPendingTiles() const {
+        if(!inPlay) {
+            for(int i=0;i<clipCount;++i) if(!thumbnails[i]) return true;
+            for(int i=0;i<samples;++i) if(!film[i]) return true;
+        }
+        if(menu!=LookMenu::Closed) {
+            if(!looks[int(Look::Cat)] || !looks[int(Look::Whale)]) return true;
+            if(menu==LookMenu::Other) {
+                for(int i=0;i<humanLookCount;++i) if(!looks[i]) return true;
+            }
+        }
+        return false;
+    }
+    bool ensureDevice() {
+        if(!renderer->recover()) return false;
+        ID3D11Device* dev=renderer->d3dDevice();
+        const uint64_t gen=renderer->deviceGeneration();
+        if(!dev) return false;
+        if(d2dContext && lastDeviceGen==gen) return true;
+        releaseAllD2D();
+        ComPtr<IDXGIDevice> dxgi;
+        if(FAILED(dev->QueryInterface(IID_PPV_ARGS(&dxgi)))) return false;
+        if(FAILED(style.shapes->CreateDevice(dxgi.Get(),&d2dDevice))) return false;
+        if(FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&d2dContext))) {
+            d2dDevice.Reset();
+            return false;
+        }
+        d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+        if(FAILED(d2dContext->CreateSolidColorBrush(color(0),&solidBrush))) {
+            releaseAllD2D();
+            return false;
+        }
+        lastDeviceGen=gen;
+        return true;
+    }
+    bool bindBackBuffer() {
+        ComPtr<IDXGISurface> surface;
+        if(FAILED(swapChain->GetBuffer(0,IID_PPV_ARGS(&surface)))) return false;
+        auto props=D::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),
+            96.f,96.f);
+        if(FAILED(d2dContext->CreateBitmapFromDxgiSurface(surface.Get(),&props,&backBuffer)))
+            return false;
+        d2dContext->SetTarget(backBuffer.Get());
+        return true;
+    }
+    bool ensureSwapChain(UINT w,UINT h) {
+        if(!w || !h || !hwnd) return false;
+        if(!ensureDevice()) return false;
+        if(swapChain) {
+            if(swapW==w && swapH==h && backBuffer) return true;
+            d2dContext->SetTarget(nullptr);
+            backBuffer.Reset();
+            const UINT flags=swapTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+            HRESULT hr=swapChain->ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,flags);
+            if(SUCCEEDED(hr) && bindBackBuffer()) {
+                swapW=w; swapH=h;
+                return true;
+            }
+            if(hr==DXGI_ERROR_DEVICE_REMOVED || hr==DXGI_ERROR_DEVICE_RESET) {
+                releaseAllD2D();
+                return false;
+            }
+            releaseSwapChain();
+        }
+        ID3D11Device* dev=renderer->d3dDevice();
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> factory;
+        if(FAILED(dev->QueryInterface(IID_PPV_ARGS(&dxgi))) ||
+           FAILED(dxgi->GetAdapter(&adapter)) ||
+           FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
+        swapTearing=false;
+        if(!renderer->software()) {
+            ComPtr<IDXGIFactory5> factory5;
+            BOOL tearing=FALSE;
+            if(SUCCEEDED(factory.As(&factory5)) &&
+               SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,&tearing,sizeof(tearing))) &&
+               tearing)
+                swapTearing=true;
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width=w; desc.Height=h;
+        desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count=1;
+        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount=2;
+        desc.Scaling=DXGI_SCALING_STRETCH;
+        desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
+        desc.Flags=swapTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        HRESULT hr=factory->CreateSwapChainForHwnd(dev,hwnd,&desc,nullptr,nullptr,&swapChain);
+        if(FAILED(hr) && swapTearing) {
+            swapTearing=false;
+            desc.Flags=0;
+            hr=factory->CreateSwapChainForHwnd(dev,hwnd,&desc,nullptr,nullptr,&swapChain);
+        }
+        if(FAILED(hr)) {
+            desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            hr=factory->CreateSwapChainForHwnd(dev,hwnd,&desc,nullptr,nullptr,&swapChain);
+        }
+        if(FAILED(hr)) return false;
+        factory->MakeWindowAssociation(hwnd,DXGI_MWA_NO_ALT_ENTER);
+        if(!bindBackBuffer()) {
+            releaseSwapChain();
+            return false;
+        }
+        swapW=w; swapH=h;
+        return true;
+    }
+    bool renderTileToBitmap(int size,const Pose& pose,const Shot& shot,ComPtr<ID2D1Bitmap1>& dest) {
+        ID3D11Texture2D* tex=renderer->drawSurface(pose,shot,Renderer::StudioPreviewSlot);
+        if(!tex || renderer->deviceGeneration()!=lastDeviceGen) return false;
+        if(previewTexture.Get()!=tex || !previewWrapper) {
+            previewWrapper.Reset();
+            previewTexture.Reset();
+            ComPtr<IDXGISurface> surface;
+            if(FAILED(tex->QueryInterface(IID_PPV_ARGS(&surface)))) return false;
+            auto props=D::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_NONE,
+                D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.f,96.f);
+            if(FAILED(d2dContext->CreateBitmapFromDxgiSurface(surface.Get(),&props,&previewWrapper)))
+                return false;
+            previewTexture=tex;
+        }
+        if(!dest) {
+            auto props=D::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_NONE,
+                D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.f,96.f);
+            if(FAILED(d2dContext->CreateBitmap(D::SizeU(UINT(size),UINT(size)),nullptr,0,&props,&dest)))
+                return false;
+        }
+        const D2D1_POINT_2U dstPt{0,0};
+        const D2D1_RECT_U srcRect{0,0,UINT(size),UINT(size)};
+        if(FAILED(dest->CopyFromBitmap(&dstPt,previewWrapper.Get(),&srcRect))) {
+            dest.Reset();
+            return false;
+        }
+        return true;
+    }
+    void prepareResources(bool syncAll) {
+        if(!d2dContext) return;
+        float h=stage.bottom-stage.top, w=stage.right-stage.left;
+        float side=std::min(h,w), diameter=.76f*side*zoom;
+        float cx=midX(stage), cy=midY(stage)+4;
+        float angle=viewYaw(), tilt=viewPitch();
+        Pose pose; pose.clip=selected; pose.phase=phase;
+        if(inPlay) {
+            diameter=float(demoHeight);
+            side=diameter*1.58f;
+            pose=pet.pose;
+            cx=pet.x; cy=pet.y;
+            if(demo) {
+                pose={}; pose.clip=*demo;
+                pose.phase=std::min(1.f,float((clockTime()-demoAt)/info(*demo).seconds));
+            }
+            angle=0; tilt=flatLook()?0.f:4*rad;
+        }
+        int resolution=std::clamp(int(std::lround(side*scale)),120,renderer->software()?600:1120);
+        float step=side/resolution;
+        stageDraw={side,cx,cy,step,resolution};
+
+        StageKey key{prefs->look,pose,resolution,diameter/step,angle,tilt,true};
+        if(!(key==lastStageKey && stageBitmap)) {
+            renderer->setLook(prefs->look);
+            ID3D11Texture2D* tex=renderer->drawSurface(
+                pose,{resolution,resolution,diameter/step,angle,tilt,false,true},Renderer::StudioStageSlot);
+            if(!tex) {
+                stageFailed=true;
+                lastStageKey.valid=false;
+                if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
+                return;
+            }
+            stageFailed=false;
+            stageJoints=renderer->joints();
+            if(renderer->deviceGeneration()!=lastDeviceGen) {
+                lastStageKey.valid=false;
+                return;
+            }
+            if(stageTexture.Get()!=tex || !stageBitmap) {
+                stageBitmap.Reset();
+                stageTexture.Reset();
+                ComPtr<IDXGISurface> surface;
+                auto props=D::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_NONE,
+                    D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),
+                    96.f,96.f);
+                if(SUCCEEDED(tex->QueryInterface(IID_PPV_ARGS(&surface))) &&
+                   SUCCEEDED(d2dContext->CreateBitmapFromDxgiSurface(surface.Get(),&props,&stageBitmap))) {
+                    stageTexture=tex;
+                } else {
+                    stageFailed=true;
+                    lastStageKey.valid=false;
+                    if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
+                    return;
+                }
+            }
+            retryPaintAt=0;
+            lastStageKey=key;
+        }
+
+        if(!syncAll && clockTime()<retryTilesAt) return;
+        int budget=syncAll ? 1000 : (renderer->software() ? 2 : 4);
+        auto fill=[&](int size,const Pose& p,const Shot& shot,ComPtr<ID2D1Bitmap1>& tile) {
+            --budget;
+            if(!renderTileToBitmap(size,p,shot,tile)) {
+                tile.Reset();
+                retryTilesAt=clockTime()+1.05;
+                budget=0;
+            }
+        };
+        auto ensureLookTile=[&](Look lk) {
+            if(budget<=0 || looks[int(lk)]) return;
+            renderer->setLook(lk);
+            Pose p; p.phase=.125f;
+            const float lyaw=lk==Look::Whale?0.f:defaultYaw(lk)*rad;
+            const float lpitch=lk==Look::Whale?0.f:4*rad;
+            fill(206,p,{206,206,180,lyaw,lpitch,false,true},looks[int(lk)]);
+        };
+        if(menu!=LookMenu::Closed) {
+            ensureLookTile(Look::Cat);
+            ensureLookTile(Look::Whale);
+            if(menu==LookMenu::Other) {
+                for(int i=0;i<humanLookCount;++i) ensureLookTile(Look(i));
+            }
+        }
+        if(!inPlay && budget>0) {
+            renderer->setLook(prefs->look);
+            auto ensureThumb=[&](int i) {
+                if(budget<=0 || thumbnails[i]) return;
+                const Clip keyClip=Clip(i);
+                Pose p; p.clip=keyClip; p.phase=poster(keyClip,prefs->look);
+                const float view=flatLook()?0.f:keyClip==Clip::Run?-.62f:keyClip==Clip::Walk?.46f:
+                    keyClip==Clip::Drag?-.43f:prefs->look==Look::Cat?-39*rad:-.09f;
+                fill(176,p,{176,176,144,view,flatLook()?0.f:.06f,false,true},thumbnails[i]);
+            };
+            ensureThumb(int(selected));
+            for(int i=0;i<clipCount && budget>0;++i) ensureThumb(i);
+            for(int i=0;i<samples && budget>0;++i) {
+                if(film[i]) continue;
+                Pose p; p.clip=selected; p.phase=(i+.5f)/samples;
+                fill(144,p,{144,144,112,viewYaw(),viewPitch(),false,true},film[i]);
+            }
+        }
+        renderer->setLook(prefs->look);
+    }
     void syncLook() {
         if(lastLook==prefs->look) return;
         lastLook=prefs->look;
@@ -158,7 +475,7 @@ struct Studio::State {
             if(yaw==defaultYaw(viewLook)) yaw=defaultYaw(lastLook);
             viewLook=lastLook;
         }
-        resetImages();
+        resetLookImages();
         if(menu!=LookMenu::Closed) showMenu(LookMenu::Closed);
         if(flatLook() && (focus==bones || focus==turnLeft || focus==turnRight)) focus=palette;
         hover=held=none;
@@ -272,15 +589,7 @@ struct Studio::State {
             g.border(r,18,color(0xe4e1f4));
         };
         auto preview=[&](Look look) {
-            auto& image=looks[int(look)];
-            if(!image) {
-                renderer->setLook(look);
-                Pose p; p.phase=.125f;
-                auto px=renderer->draw(p,{206,206,180,look==Look::Whale?0.f:defaultYaw(look)*rad,
-                                      look==Look::Whale?0.f:4*rad,false,true});
-                image=g.bitmap(px,206,206);
-            }
-            return image.Get();
+            return looks[int(look)].Get();
         };
         hotspot(closePalette,box(0,52,W,H-52));
         panel(box(220,56,200,180));
@@ -320,7 +629,6 @@ struct Studio::State {
                 g.text(std::to_wstring(i+1),box(b.left,b.top+124,96,18),11,color(muted),600,true,true);
             }
         }
-        renderer->setLook(prefs->look);
     }
 
     void catalogue(Canvas& g) {
@@ -345,13 +653,6 @@ struct Studio::State {
                 g.dot(x+tileW-11,y+11,3.1f,color(accent));
             }
             const float diameter=std::min((tileH-25)*1.06f,tileW+3);
-            if(!thumbnails[i]) {
-                Pose p; p.clip=key; p.phase=poster(key,prefs->look);
-                const float view=flatLook()?0.f:key==Clip::Run?-.62f:key==Clip::Walk?.46f:
-                    key==Clip::Drag?-.43f:prefs->look==Look::Cat?-39*rad:-.09f;
-                const auto* px=renderer->draw(p,{176,176,144,view,flatLook()?0.f:.06f,false,true});
-                thumbnails[i]=g.bitmap(px,176,176);
-            }
             float cy=y+(tileH-20)*.50f+(key>=Clip::Sit&&key<=Clip::Sleep?-5:0);
             g.image(thumbnails[i].Get(),box(midX(tile)-diameter/2,cy-diameter/2,diameter,diameter));
             g.text(clipName(key,prefs->look),box(x+1,y+tileH-29,tileW-2,24),13.5f,color(current?accent:0x45445f),current?700:500,true);
@@ -390,11 +691,11 @@ struct Studio::State {
     }
 
     void boneOverlay(Canvas& g,float left,float top,float pp) {
-        auto& j=renderer->joints();
+        const auto& j=stageJoints;
         for(size_t i=0;i<j.size();i++) {
             const auto& b=j[i];
             if(b.parent<0) continue;
-            auto& a=j[b.parent];
+            const auto& a=j[b.parent];
             const Point u{left+a.x*pp,top+a.y*pp},v{left+b.x*pp,top+b.y*pp};
             if(std::hypot(v.x-u.x,v.y-u.y)<3) continue;
             bool loose=b.name.find("Tail")==0 || b.name.find("Wave")==0 ||
@@ -402,7 +703,7 @@ struct Studio::State {
             g.line(u.x,u.y,v.x,v.y,color(0x211735,.85f),4.1f);
             g.line(u.x,u.y,v.x,v.y,color(loose?0xffcf6b:0x78f6ff),1.9f);
         }
-        for(auto& b:j) {
+        for(const auto& b:j) {
             float x=left+b.x*pp,y=top+b.y*pp;
             g.dot(x,y,4,color(0x372959));
             g.dot(x,y,2.4f,color(0xffffff));
@@ -412,44 +713,21 @@ struct Studio::State {
     Region playBounds() const { return {stage.left+9,stage.top+12,stage.right-9,stage.bottom-29}; }
 
     void renderModel(Canvas& g) {
-        float h=stage.bottom-stage.top,w=stage.right-stage.left;
-        float side=std::min(h,w),diameter=.76f*side*zoom;
-        float cx=midX(stage),cy=midY(stage)+4;
-        float angle=viewYaw(),tilt=viewPitch();
-        Pose pose; pose.clip=selected; pose.phase=phase;
-        if(inPlay) {
-            diameter=float(demoHeight);
-            side=diameter*1.58f;
-            pose=pet.pose;
-            cx=pet.x; cy=pet.y;
-            if(demo) {
-                pose={}; pose.clip=*demo;
-                pose.phase=std::min(1.f,float((clockTime()-demoAt)/info(*demo).seconds));
-            }
-            angle=0; tilt=flatLook()?0.f:4*rad;
-        }
-        int resolution=std::clamp(int(std::lround(side*scale)),120,renderer->software()?600:1120);
-        float step=side/resolution;
-        auto px=renderer->draw(pose,{resolution,resolution,diameter/step,angle,tilt,false,true});
-        if(!px) {
-            if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
+        if(stageFailed || !stageBitmap) {
             g.text(L"無法繪製角色",stage,18,color(0xb5446a),700,true);
             return;
         }
-        retryPaintAt=0;
-        if(!stageBitmap || resolution!=stagePixels) {
-            stagePixels=resolution;
-            stageBitmap=g.bitmap(px,resolution,resolution);
-        } else stageBitmap->CopyFromMemory(nullptr,px,resolution*4);
+        float side=stageDraw.side, cx=stageDraw.cx, cy=stageDraw.cy, step=stageDraw.step;
         if(inPlay && !demo && prefs->look==Look::Cat) {
             auto displayed=pet;
-            placeStrike(displayed,renderer->joints(),side,step,playBounds());
+            placeStrike(displayed,stageJoints,side,step,playBounds());
             cx=displayed.x; cy=displayed.y;
         }
         auto dest=box(cx-side*.5f,cy-side*.5f,side,side);
+        auto src=box(0,0,float(stageDraw.resolution),float(stageDraw.resolution));
         g.rt->PushAxisAlignedClip(inset(stage,6),D2D1_ANTIALIAS_MODE_ALIASED);
         const bool skeletal=showBones && !flatLook();
-        g.image(stageBitmap.Get(),dest,skeletal?.64f:1.f);
+        g.image(stageBitmap.Get(),dest,skeletal?.64f:1.f,&src);
         if(skeletal) boneOverlay(g,dest.left,dest.top,step);
         g.rt->PopAxisAlignedClip();
     }
@@ -511,7 +789,7 @@ struct Studio::State {
             g.text(std::to_wstring(degrees)+L"°",turns,14,mainColor,600,true,true);
         }
         if(!inPlay && showBones && !flatLook())
-            g.text(std::to_wstring(renderer->joints().size())+L" 個關節",box(end-106,bottom-49,88,32),13,mainColor,700,true);
+            g.text(std::to_wstring(stageJoints.size())+L" 個關節",box(end-106,bottom-49,88,32),13,mainColor,700,true);
         else if(!inPlay)
             g.text(std::to_wstring(int(std::round(zoom*100)))+L"%",box(end-88,bottom-49,70,32),13,hint,500,true,true);
     }
@@ -552,11 +830,6 @@ struct Studio::State {
         const float h=std::min(frameW-5,65.f);
         hotspot(scrub,timeline);
         for(int i=0;i<samples;i++) {
-            if(!film[i]) {
-                Pose p; p.clip=selected; p.phase=(i+.5f)/samples;
-                auto px=renderer->draw(p,{144,144,112,viewYaw(),viewPitch(),false,true});
-                film[i]=g.bitmap(px,144,144);
-            }
             float x=timeline.left+frameW*i;
             auto tile=box(x+1,timeline.top+1,frameW-4,65);
             bool marked=std::min(int(phase*samples+.0001f),samples-1)==i;
@@ -611,11 +884,9 @@ struct Studio::State {
         }
     }
 
-    void draw(ID2D1RenderTarget* rt) {
-        syncLook();
+    void draw(ID2D1RenderTarget* rt,ID2D1SolidColorBrush* sharedBrush=nullptr) {
         hit.clear();
-        renderer->setLook(prefs->look);
-        Canvas g(style,rt);
+        Canvas g(style,rt,sharedBrush);
         shell(g);
         if(!inPlay) catalogue(g);
         viewport(g);
@@ -651,7 +922,9 @@ struct Studio::State {
             poses[i].clip=selected;
             poses[i].phase=sheet?float(i)/n:phase;
         }
-        return renderer->exportSheet(name,poses.data(),n,columns,{side,side,side*.82f,angle,tilt,false,true});
+        const bool ok=renderer->exportSheet(name,poses.data(),n,columns,{side,side,side*.82f,angle,tilt,false,true});
+        renderer->releaseExportTarget();
+        return ok;
     }
     void save(bool sheet) {
         wchar_t file[32768];
@@ -842,14 +1115,14 @@ struct Studio::State {
         // A paused timeline has no other source of paints after a driver reset.
         if(retryPaintAt && now>=retryPaintAt) {
             retryPaintAt=0;
-            resetImages();
+            lastStageKey.valid=false;
             invalidate();
         }
         if(inPlay) updatePlay(now);
         else if(playing)
             phase=std::fmod(phase+float(elapsed)*speeds[speedIndex]/info(selected).seconds,1.f);
         if(!toast.empty() && now-toastAt>2.6) { toast.clear(); invalidate(); }
-        if(inPlay || playing || !toast.empty()) invalidate();
+        if(inPlay || playing || !toast.empty() || (now>=retryTilesAt && hasPendingTiles())) invalidate();
         syncTimer();
     }
     void pointer(UINT msg, WPARAM wp, LPARAM lp) {
@@ -1006,28 +1279,46 @@ struct Studio::State {
         }
         invalidate();
     }
+    void present() {
+        RECT r{}; GetClientRect(hwnd,&r);
+        if(locked || !r.right || !r.bottom) {
+            return;
+        }
+        measure(r.right,r.bottom,GetDpiForWindow(hwnd)/96.f);
+        syncLook();
+        if(!ensureSwapChain(UINT(r.right),UINT(r.bottom))) {
+            if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
+            return;
+        }
+        prepareResources(false);
+        if(renderer->deviceGeneration()!=lastDeviceGen) {
+            if(!ensureSwapChain(UINT(r.right),UINT(r.bottom))) {
+                if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
+                return;
+            }
+            prepareResources(false);
+        }
+        d2dContext->SetTarget(backBuffer.Get());
+        d2dContext->SetDpi(96.f*scale,96.f*scale);
+        d2dContext->BeginDraw();
+        draw(d2dContext.Get(),solidBrush.Get());
+        HRESULT hr=d2dContext->EndDraw();
+        if(SUCCEEDED(hr))
+            hr=swapChain->Present(0,swapTearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        if(hr==D2DERR_RECREATE_TARGET ||
+           hr==DXGI_ERROR_DEVICE_REMOVED ||
+           hr==DXGI_ERROR_DEVICE_RESET) {
+            releaseAllD2D();
+            if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
+        } else if(FAILED(hr)) {
+            releaseSwapChain();
+            if(!retryPaintAt) retryPaintAt=clockTime()+1.05;
+        }
+    }
     void paint() {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd,&ps);
-        RECT r{}; GetClientRect(hwnd,&r);
-        measure(r.right,r.bottom,GetDpiForWindow(hwnd)/96.f);
-        auto dims=D::SizeU(r.right,r.bottom);
-        if(!target && r.right && r.bottom) {
-            auto props=D::RenderTargetProperties();
-            auto dest=D::HwndRenderTargetProperties(hwnd,dims,D2D1_PRESENT_OPTIONS_IMMEDIATELY);
-            style.shapes->CreateHwndRenderTarget(props,dest,&target);
-        }
-        if(target && r.right && r.bottom) {
-            auto size=target->GetPixelSize();
-            if(size.width!=dims.width || size.height!=dims.height) target->Resize(dims);
-            target->SetDpi(96*scale,96*scale);
-            target->BeginDraw();
-            draw(target.Get());
-            if(FAILED(target->EndDraw())) {
-                resetImages(); target.Reset();
-            }
-        }
-        if(!target && r.right && r.bottom && !retryPaintAt) retryPaintAt=clockTime()+1.05;
+        present();
         EndPaint(hwnd,&ps);
         syncTimer();
     }
@@ -1074,7 +1365,7 @@ struct Studio::State {
         case WM_DPICHANGED: {
             const RECT& r=*reinterpret_cast<RECT*>(lp);
             SetWindowPos(hwnd,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);
-            s->resetImages();s->invalidate();return 0;
+            s->invalidate();return 0;
         }
         case WM_SIZE:
             if(wp==SIZE_MINIMIZED) {
@@ -1095,7 +1386,8 @@ struct Studio::State {
                 s->syncTimer(true);
             } else {
                 s->syncTimer(false);
-                s->resetImages();s->target.Reset();
+                s->releaseSwapChain();
+                s->releaseSurfaceWrappers();
                 s->renderer->releaseStudioTargets();
                 s->showMenu(LookMenu::Closed);
                 if(s->onLeave) s->onLeave();
@@ -1113,6 +1405,7 @@ struct Studio::State {
             case WTS_CONSOLE_CONNECT:
                 s->locked=false;
                 s->tickAt=clockTime();
+                s->invalidate();
                 break;
             }
             s->syncTimer();
@@ -1126,6 +1419,8 @@ struct Studio::State {
                 KillTimer(hwnd,1);
                 s->timerInterval=0;
             }
+            s->releaseAllD2D();
+            s->renderer->releaseStudioTargets();
             return 0;
         case WM_CLOSE: ShowWindow(hwnd,SW_HIDE);return 0;
         case WM_PAINT: s->paint();return 0;
@@ -1138,6 +1433,8 @@ struct Studio::State {
             s->pointer(msg,wp,lp);return 0;
         case WM_CAPTURECHANGED:
             s->rightCapture=false;
+            // Frames drawn during an interrupted orbit can have different angles.
+            if(s->held==orbit && !s->inPlay) { s->resetFilm();s->invalidate(); }
             s->held=none;
             s->probe.left=s->probe.middle=s->probe.right=false;
             return 0;
@@ -1198,11 +1495,11 @@ struct Studio::State {
                 MessageBoxW(nullptr,L"無法開啟動作工作室。",L"Gemini cursor",MB_ICONERROR);
                 return;
             }
-            wtsRegistered=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;
             int corner=2;
             DwmSetWindowAttribute(hwnd,33,&corner,sizeof(corner));
             MARGINS margins{1,1,1,1};
             DwmExtendFrameIntoClientArea(hwnd,&margins);
+            wtsRegistered=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;
         }
         ShowWindow(hwnd,IsIconic(hwnd)?SW_RESTORE:SW_SHOW);
         SetForegroundWindow(hwnd);
@@ -1263,20 +1560,62 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
         s.probe={s.W*.38f,s.H*.36f};
         s.updatePlay(clockTime());
     }
-    s.resetImages();
-    ComPtr<IWICImagingFactory> factory;
-    ComPtr<IWICBitmap> surface;
-    ComPtr<ID2D1RenderTarget> rt;
-    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))) ||
-       FAILED(factory->CreateBitmap(w,h,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&surface))) return false;
-    auto props=D::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),s.scale*96,s.scale*96);
-    if(FAILED(s.style.shapes->CreateWicBitmapRenderTarget(surface.Get(),props,&rt))) return false;
-    rt->BeginDraw();s.draw(rt.Get());
-    if(FAILED(rt->EndDraw())) return false;
-    s.resetImages();
-    std::vector<uint8_t> pixels(w*h*4);
-    if(FAILED(surface->CopyPixels(nullptr,w*4,UINT(pixels.size()),pixels.data()))) return false;
+    s.releaseAllD2D();
+    if(!s.ensureDevice()) return false;
+    s.prepareResources(true);
+    if(s.stageFailed || !s.stageBitmap || s.hasPendingTiles()) return false;
+    ID3D11Device* dev=s.renderer->d3dDevice();
+    ID3D11DeviceContext* ctx=s.renderer->d3dContext();
+    if(!dev || !ctx) return false;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=UINT(w); desc.Height=UINT(h);
+    desc.MipLevels=1; desc.ArraySize=1;
+    desc.SampleDesc.Count=1;
+    desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> offscreen,staging;
+    if(FAILED(dev->CreateTexture2D(&desc,nullptr,&offscreen))) return false;
+    desc.BindFlags=0;
+    desc.Usage=D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    if(FAILED(dev->CreateTexture2D(&desc,nullptr,&staging))) return false;
+
+    ComPtr<IDXGISurface> surface;
+    ComPtr<ID2D1Bitmap1> targetBmp;
+    if(FAILED(offscreen.As(&surface))) return false;
+    auto props=D::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.f,96.f);
+    if(FAILED(s.d2dContext->CreateBitmapFromDxgiSurface(surface.Get(),&props,&targetBmp))) return false;
+
+    s.d2dContext->SetTarget(targetBmp.Get());
+    s.d2dContext->SetDpi(s.scale*96.f,s.scale*96.f);
+    s.d2dContext->BeginDraw();
+    s.draw(s.d2dContext.Get(),s.solidBrush.Get());
+    const HRESULT drawHr=s.d2dContext->EndDraw();
+    s.d2dContext->SetTarget(nullptr);
+    targetBmp.Reset();
+    surface.Reset();
+    if(FAILED(drawHr)) {
+        s.releaseAllD2D();
+        return false;
+    }
+
+    ctx->CopyResource(staging.Get(),offscreen.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if(FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped))) {
+        s.releaseAllD2D();
+        return false;
+    }
+    std::vector<uint8_t> pixels(size_t(w)*h*4);
+    const size_t pitch=size_t(w)*4;
+    for(int y=0;y<h;++y)
+        std::memcpy(pixels.data()+y*pitch,static_cast<const uint8_t*>(mapped.pData)+y*mapped.RowPitch,pitch);
+    ctx->Unmap(staging.Get(),0);
+    s.releaseAllD2D();
+    s.renderer->releaseStudioTargets();
     return writePng(filename,pixels.data(),w,h);
 }
 #endif
