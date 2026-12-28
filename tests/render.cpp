@@ -112,6 +112,81 @@ int catAppearanceAudit(Renderer& r) {
     return failed;
 }
 
+bool sunnyPoseAudit(Renderer& r,Pose pose) {
+    constexpr int size=160,side=2*((17*size+19)/20);
+    const Shot shot{side,side,float(size),0,.055f,true,false};
+    auto chestSkin=[&](const uint8_t* px,int x0,int x1) {
+        int count=0;
+        for(int y=159;y<172;++y) for(int x=x0;x<x1;++x) {
+            const auto* p=px+4*(y*side+x);
+            if(p[3]>=240 && p[2]>=210 && p[2]>=p[1]+12 && p[1]>=140 && p[0]>=120) ++count;
+        }
+        return count;
+    };
+    const auto* px=r.draw(pose,shot);
+    if(!px) return false;
+    const int leftSleeve=chestSkin(px,109,126),rightSleeve=chestSkin(px,139,156);
+
+    // Use the smile to register the head turn and the forward-facing eye
+    // whites to establish each iris's horizontal limits.
+    pose.sunny=true;
+    float offsets[2][3]{},eyeLeft[2]{},eyeRight[2]{};
+    for(int gaze:{0,-1,1}) {
+        pose.gazeX=float(gaze);
+        px=r.draw(pose,shot);
+        if(!px) return false;
+        if(gaze==0 && (chestSkin(px,109,126)-leftSleeve<20 || chestSkin(px,139,156)-rightSleeve<20)) {
+            fprintf(stderr,"Sunny pose should show both hands at the chest\n");
+            return false;
+        }
+        int mouthPixels=0,mouthX=0;
+        for(int y=139;y<150;++y) for(int x=124;x<141;++x) {
+            const auto* p=px+4*(y*side+x);
+            if(p[3]>=240 && p[2]>=115 && p[1]>=45 && p[2]>=p[1]+55 && p[2]>=p[0]+45) {
+                ++mouthPixels;
+                mouthX+=x;
+            }
+        }
+        if(!mouthPixels) return false;
+        const float faceX=float(mouthX)/mouthPixels;
+        for(int eye:{0,1}) {
+            int irisPixels=0,irisX=0,irisLeft=side,irisRight=0,whiteLeft=side,whiteRight=0;
+            for(int y=126;y<141;++y) for(int x=eye?134:102;x<(eye?165:130);++x) {
+                const auto* p=px+4*(y*side+x);
+                if(p[3]<240) continue;
+                if(std::min({p[0],p[1],p[2]})>=245) {
+                    whiteLeft=std::min(whiteLeft,x);
+                    whiteRight=std::max(whiteRight,x);
+                }
+                if(p[1]>=p[2]+36 && p[0]>=p[1]+24) {
+                    ++irisPixels;
+                    irisX+=x;
+                    irisLeft=std::min(irisLeft,x);
+                    irisRight=std::max(irisRight,x);
+                }
+            }
+            if(gaze==0) {
+                eyeLeft[eye]=whiteLeft-faceX+1;
+                eyeRight[eye]=whiteRight-faceX-1;
+            }
+            const float margin=gaze==0?0.f:3.f;
+            if(irisPixels<20 || irisLeft-faceX<eyeLeft[eye]-margin || irisRight-faceX>eyeRight[eye]+margin) {
+                fprintf(stderr,"Sunny iris %d should sit inside the eye at gaze %d\n",eye+1,gaze);
+                return false;
+            }
+            offsets[eye][gaze+1]=float(irisX)/irisPixels-faceX;
+        }
+    }
+    for(const auto& eye:offsets) {
+        if(eye[1]-eye[0]<.5f || eye[2]-eye[1]<.5f) {
+            fprintf(stderr,"Sunny iris should follow horizontal gaze (offsets %.2f, %.2f, %.2f)\n",
+                    eye[0],eye[1],eye[2]);
+            return false;
+        }
+    }
+    return true;
+}
+
 int whaleAudit(Renderer& r) {
     static_assert(int(Look::Whale)==5);
     constexpr int size=80,side=2*((17*size+19)/20),bytes=side*side*4;
@@ -200,6 +275,7 @@ int whaleAudit(Renderer& r) {
     }
     px=draw(idle);
     if(!px || !std::equal(plain.begin(),plain.end(),px)) return 5;
+    if(!sunnyPoseAudit(r,idle)) return 5;
     shot.sticker=true;
     auto hasSmile=[&](Pose pose) {
         auto original=draw(pose);
