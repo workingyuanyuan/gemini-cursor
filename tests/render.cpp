@@ -184,12 +184,54 @@ int whaleAudit(Renderer& r) {
     const int gaze=changed(left,px);
     staleJoints|=!r.joints().empty();
 
+    // Compare at the smallest desktop size and switch back on the same target.
+    shot.sticker=false;
+    Pose sunny=idle;
+    sunny.sunny=true;
+    px=draw(sunny);
+    if(!px) return 3;
+    const int expression=changed(plain,px);
+    const std::vector<uint8_t> smiling(px,px+bytes);
+    sunny.gazeX=-1.f;
+    px=draw(sunny);
+    if(!px || changed(smiling,px)<32 || expression<60) {
+        fprintf(stderr,"Sunny expression or gaze missing at 80 px (%d pixels changed)\n",expression);
+        return 5;
+    }
+    px=draw(idle);
+    if(!px || !std::equal(plain.begin(),plain.end(),px)) return 5;
+    shot.sticker=true;
+    auto hasSmile=[&](Pose pose) {
+        auto original=draw(pose);
+        if(!original) return false;
+        const std::vector<uint8_t> before(original,original+bytes);
+        pose.sunny=true;
+        auto after=draw(pose);
+        return after && changed(before,after)>=3;
+    };
+    for(float phase:{.15f,.22f}) {
+        Pose spin;
+        spin.clip=Clip::Spin;
+        spin.phase=phase;
+        if(!hasSmile(spin)) {
+            fprintf(stderr,"Smile missing during spin at %.2f\n",phase);
+            return 5;
+        }
+    }
+
     // The face should move to the leading side. Identical front-facing
     // frames would pass a clipping audit even when travel was sideways.
     for(Clip clip:{Clip::Walk,Clip::Run}) {
         Pose gait;
         gait.clip=clip;
         gait.phase=.25f;
+        for(Facing facing:{Facing::Left,Facing::Right,Facing::LeftQuarter,Facing::RightQuarter}) {
+            gait.facing=facing;
+            if(!hasSmile(gait)) {
+                fprintf(stderr,"Smile missing in clip %d facing %d\n",int(clip),int(facing));
+                return 5;
+            }
+        }
         for(Facing facing:{Facing::Left,Facing::Right,Facing::Back}) {
             gait.facing=facing;
             px=draw(gait);
@@ -230,15 +272,18 @@ int audit(Renderer& r,int stride) {
     for(int i=0;i<clipCount;++i) {
         int worst=side,style=0,frame=0,view=0;
         int n=int(std::round(30*clips[i].seconds));
-        for(int j=0;j<lookCount;++j) {
-            r.setLook(Look(j));
-            const bool whale=Look(j)==Look::Whale;
+        for(int j=0;j<=lookCount;++j) {
+            const bool sunny=j==lookCount;
+            const Look look=sunny?Look::Whale:Look(j);
+            r.setLook(look);
+            const bool whale=look==Look::Whale;
             const bool travel=whale && (Clip(i)==Clip::Walk || Clip(i)==Clip::Run);
-            const int views=travel?6:whale?3:Look(j)==Look::Cat?10:9;
+            const int views=travel?6:whale?3:look==Look::Cat?10:9;
             for(int k=0;k<n;k+=stride) {
                 Pose pose;pose.clip=Clip(i);pose.phase=float(k)/n;
+                pose.sunny=sunny;
                 for(int q=0;q<views;++q) {
-                    if(q && !travel && k%(stride*6)!=0 && !(Look(j)==Look::Cat && isStrike(pose.clip))) break;
+                    if(q && !travel && k%(stride*6)!=0 && !(look==Look::Cat && isStrike(pose.clip))) break;
                     if(travel) pose.facing=Facing(q);
                     if(whale && q) {
                         pose.gazeX=pose.lean=pose.direction=q==1?-1.f:1.f;
@@ -311,6 +356,7 @@ int wmain(int argc,wchar_t** argv) {
         if(argc>11) p.gazeX=std::clamp(float(_wtof(argv[11])),-1.f,1.f);
         if(argc>12) p.gazeY=std::clamp(float(_wtof(argv[12])),-1.f,1.f);
         if(argc>13) p.lean=std::clamp(float(_wtof(argv[13])),-1.f,1.f);
+        if(argc>14) p.sunny=_wtoi(argv[14])!=0;
         Shot s{w,w,h,(angle+(tour?360.f*i/total:0))*.01745329252f,pitch*.01745329252f,sticker,true};
         auto px=r.draw(p,s);
         if(!px) { fwprintf(stderr,L"%ls\n",r.error().c_str());return 1; }

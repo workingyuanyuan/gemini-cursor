@@ -33,6 +33,7 @@ enum Hit : int {
     none,library,playground,mute,desktop,settings,minimize,maximize,dismiss,
     orbit,bones,reset,background,turnLeft,turnRight,play,prev,next,speed,
     scrub,exportStill,exportSheet,smaller,larger,palette,closePalette,otherLooks,
+    confidentWhale,sunnyWhale,
     chooseLook=50,chooseCat=chooseLook+int(Look::Cat),
     chooseWhale=chooseLook+int(Look::Whale),thumb=100
 };
@@ -127,7 +128,7 @@ struct Studio::State {
                 pose.blend==o.pose.blend && pose.yaw==o.pose.yaw &&
                 pose.pitch==o.pose.pitch && pose.gazeX==o.pose.gazeX &&
                 pose.gazeY==o.pose.gazeY && pose.lean==o.pose.lean &&
-                pose.direction==o.pose.direction && pose.facing==o.pose.facing;
+                pose.direction==o.pose.direction && pose.facing==o.pose.facing && pose.sunny==o.pose.sunny;
         }
     } lastStageKey;
     struct StageDrawInfo {
@@ -137,6 +138,7 @@ struct Studio::State {
     bool stageFailed=false;
 
     Look lastLook=Look::Mist, viewLook=Look::Mist;
+    bool lastSunny=false;
     static float defaultYaw(Look look) { return look==Look::Cat?-39.f:-8.f; }
     LookMenu menu=LookMenu::Closed;
     float W=designW,H=designH,scale=1,split=407;
@@ -218,6 +220,7 @@ struct Studio::State {
         }
     }
     bool flatLook() const { return prefs->look==Look::Whale; }
+    bool sunnyWhalePose() const { return flatLook() && prefs->sunny; }
     float viewYaw() const { return flatLook()?0.f:yaw*rad; }
     float viewPitch() const { return flatLook()?0.f:pitch*rad; }
     bool hasPendingTiles() const {
@@ -381,6 +384,7 @@ struct Studio::State {
             }
             angle=0; tilt=flatLook()?0.f:4*rad;
         }
+        pose.sunny=sunnyWhalePose();
         int resolution=std::clamp(int(std::lround(side*scale)),120,renderer->software()?600:1120);
         float step=side/resolution;
         stageDraw={side,cx,cy,step,resolution};
@@ -438,6 +442,7 @@ struct Studio::State {
             if(budget<=0 || looks[int(lk)]) return;
             renderer->setLook(lk);
             Pose p; p.phase=.125f;
+            p.sunny=lk==Look::Whale && prefs->sunny;
             const float lyaw=lk==Look::Whale?0.f:defaultYaw(lk)*rad;
             const float lpitch=lk==Look::Whale?0.f:4*rad;
             fill(206,p,{206,206,180,lyaw,lpitch,false,true},looks[int(lk)]);
@@ -455,6 +460,7 @@ struct Studio::State {
                 if(budget<=0 || thumbnails[i]) return;
                 const Clip keyClip=Clip(i);
                 Pose p; p.clip=keyClip; p.phase=poster(keyClip,prefs->look);
+                p.sunny=sunnyWhalePose();
                 const float view=flatLook()?0.f:keyClip==Clip::Run?-.62f:keyClip==Clip::Walk?.46f:
                     keyClip==Clip::Drag?-.43f:prefs->look==Look::Cat?-39*rad:-.09f;
                 fill(176,p,{176,176,144,view,flatLook()?0.f:.06f,false,true},thumbnails[i]);
@@ -464,12 +470,18 @@ struct Studio::State {
             for(int i=0;i<samples && budget>0;++i) {
                 if(film[i]) continue;
                 Pose p; p.clip=selected; p.phase=(i+.5f)/samples;
+                p.sunny=sunnyWhalePose();
                 fill(144,p,{144,144,112,viewYaw(),viewPitch(),false,true},film[i]);
             }
         }
         renderer->setLook(prefs->look);
     }
     void syncLook() {
+        if(lastSunny!=prefs->sunny) {
+            lastSunny=prefs->sunny;
+            looks[int(Look::Whale)].Reset();
+            if(flatLook() && lastLook==prefs->look) resetLookImages();
+        }
         if(lastLook==prefs->look) return;
         lastLook=prefs->look;
         if(!flatLook()) {
@@ -478,7 +490,7 @@ struct Studio::State {
         }
         resetLookImages();
         if(menu!=LookMenu::Closed) showMenu(LookMenu::Closed);
-        if(flatLook() && (focus==bones || focus==turnLeft || focus==turnRight)) focus=palette;
+        if(!available(focus)) focus=palette;
         hover=held=none;
         rightCapture=false;
         if(hwnd && GetCapture()==hwnd) ReleaseCapture();
@@ -494,6 +506,7 @@ struct Studio::State {
     bool hovered(int id) const { return hover==id || (tabMode && focus==id); }
     void hotspot(int id,Rect r) { hit.push_back({id,r}); }
     bool available(int id) const {
+        if(id==confidentWhale || id==sunnyWhale) return flatLook();
         if(flatLook() && (id==bones || id==turnLeft || id==turnRight)) return false;
         if(id==closePalette || id==otherLooks || id==chooseCat || id==chooseWhale)
             return menu!=LookMenu::Closed;
@@ -745,9 +758,16 @@ struct Studio::State {
         auto label=inPlay?L"游標試玩":name;
         g.text(label,box(x+25,top+20,172,36),24,mainColor,700);
         if(flatLook()) {
-            auto chip=box(x+25,top+63,73,25);
-            g.rect(chip,color(dark?0x534c72:0xffffff,.84f),12.5f);
-            g.text(L"2D 造型",chip,12.5f,mainColor,600,true);
+            g.text(L"表情",box(x+144,top+23,35,30),13,mainColor,700);
+            g.rect(box(x+182,top+22,171,32),color(dark?0x534c72:0xffffff,.89f),10);
+            for(int i=0;i<2;++i) {
+                int id=confidentWhale+i;
+                auto r=box(x+184+i*84,top+24,83,28);
+                hotspot(id,r);
+                bool active=prefs->sunny==(i!=0);
+                if(active || hovered(id)) g.rect(r,color(active?accent:dark?0x756894:0xece8ff),8);
+                g.text(whaleExpressions[i],r,13,active?color(0xffffff):mainColor,700,true);
+            }
         }
         if(inPlay) {
             auto notice=box(midX(stage)-61,bottom-52,122,32);
@@ -913,7 +933,7 @@ struct Studio::State {
         }
     }
 
-    bool exportFrames(const wchar_t* name, bool sheet, Look look, float angle, float tilt) {
+    bool exportFrames(const wchar_t* name, bool sheet, Look look, bool sunny, float angle, float tilt) {
         renderer->setLook(look);
         const int n=sheet?int(frameCount(selected)):1;
         const int columns=std::min(n,10);
@@ -922,6 +942,7 @@ struct Studio::State {
         for(int i=0;i<n;i++) {
             poses[i].clip=selected;
             poses[i].phase=sheet?float(i)/n:phase;
+            poses[i].sunny=sunny;
         }
         const bool ok=renderer->exportSheet(name,poses.data(),n,columns,{side,side,side*.82f,angle,tilt,false,true});
         renderer->releaseExportTarget();
@@ -930,9 +951,11 @@ struct Studio::State {
     void save(bool sheet) {
         wchar_t file[32768];
         const Look look=prefs->look;
+        const bool sunny=sunnyWhalePose();
         const float angle=viewYaw(),tilt=viewPitch();
         if(flatLook())
-            swprintf_s(file,L"%ls-%ls%ls.png",lookNames[int(look)],clipName(selected,look),sheet?L"-序列":L"");
+            swprintf_s(file,L"%ls-%ls%ls%ls.png",lookNames[int(look)],sunny?L"開心笑臉-":L"",
+                       clipName(selected,look),sheet?L"-序列":L"");
         else swprintf_s(file,L"Gemini-%ls%ls.png",clipName(selected,look),sheet?L"-序列":L"");
         OPENFILENAMEW dialog{};
         dialog.lStructSize=sizeof(dialog); dialog.hwndOwner=hwnd;
@@ -944,7 +967,7 @@ struct Studio::State {
         modal=true;
         if(GetSaveFileNameW(&dialog)) {
             auto old=SetCursor(LoadCursorW(nullptr,IDC_WAIT));
-            bool ok=exportFrames(file,sheet,look,angle,tilt);
+            bool ok=exportFrames(file,sheet,look,sunny,angle,tilt);
             renderer->setLook(prefs->look);
             SetCursor(old);
             message(ok?(sheet?L"已儲存透明序列圖":L"已儲存透明 PNG"):L"無法儲存圖片，請檢查路徑");
@@ -1069,6 +1092,12 @@ struct Studio::State {
             if(prefs->sound) cue(Clip::Left);
             break;
         case settings:preferencesMenu();break;
+        case confidentWhale:case sunnyWhale:
+            if(prefs->sunny!=(id==sunnyWhale)) {
+                prefs->sunny=id==sunnyWhale;
+                changed();
+            }
+            break;
         case minimize:ShowWindow(hwnd,SW_MINIMIZE);break;
         case maximize:ShowWindow(hwnd,IsZoomed(hwnd)?SW_RESTORE:SW_MAXIMIZE);break;
         case dismiss:ShowWindow(hwnd,SW_HIDE);break;
@@ -1552,6 +1581,9 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
         if(int(look)>=lookCount) return false;
         s.prefs->look=look;
     } else if(mode>=5 && mode<10) s.prefs->look=Look(mode-5);
+    wchar_t sunny[2]{};
+    if(GetEnvironmentVariableW(L"GEMINI_TEST_WHALE_SUNNY",sunny,ARRAYSIZE(sunny))==1)
+        s.prefs->sunny=sunny[0]==L'1';
     s.syncLook();
     int w=int(designW)*magnification,h=int(designH)*magnification;
     s.selected=Clip(clip);
@@ -1562,7 +1594,7 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
     s.menu=mode==4?LookMenu::Main:mode==12?LookMenu::Other:LookMenu::Closed;
     s.yaw=s.defaultYaw(s.prefs->look);
     if(mode==10 || mode==11)
-        return s.exportFrames(filename,mode==11,s.prefs->look,s.viewYaw(),s.viewPitch());
+        return s.exportFrames(filename,mode==11,s.prefs->look,s.sunnyWhalePose(),s.viewYaw(),s.viewPitch());
     if(!s.ensureResources()) return false;
     s.measure(w,h,float(magnification));
     if(s.inPlay) {

@@ -73,6 +73,7 @@ struct Pose {
     float lean=0; // Normalized lateral momentum [-1,1]
     float direction=1; // +1 / -1 for wheel rotation
     Facing facing=Facing::Left;
+    bool sunny=false; // 大肥魚's open smile and raised hands
 };
 struct Region { float left=0,top=0,right=0,bottom=0; };
 struct Pointer {

@@ -89,8 +89,8 @@ int parseIniInt(const CharT* p,size_t n) {
 template<typename CharT>
 void parseDesktopIni(const CharT* data,size_t count,Preferences& prefs) {
     bool inSection=false;
-    bool hasSize=false, hasStyle=false, hasOther=false, hasSound=false, hasHide=false;
-    int valSize=128, valStyle=int(prefs.look), valOther=0, valSound=0, valHide=1;
+    bool hasSize=false, hasStyle=false, hasOther=false, hasSound=false, hasHide=false, hasSunny=false;
+    int valSize=128, valStyle=int(prefs.look), valOther=0, valSound=0, valHide=1, valSunny=0;
     size_t i=0;
     while(i<count) {
         size_t start=i;
@@ -126,7 +126,8 @@ void parseDesktopIni(const CharT* data,size_t count,Preferences& prefs) {
         else if(!hasOther && asciiEqI(k,kn,"OtherLooks")) { valOther=parseIniInt(v,vn); hasOther=true; }
         else if(!hasSound && asciiEqI(k,kn,"Sound")) { valSound=parseIniInt(v,vn); hasSound=true; }
         else if(!hasHide && asciiEqI(k,kn,"HideFullScreen")) { valHide=parseIniInt(v,vn); hasHide=true; }
-        if(hasSize && hasStyle && hasOther && hasSound && hasHide) break;
+        else if(!hasSunny && asciiEqI(k,kn,"WhaleSunny")) { valSunny=parseIniInt(v,vn); hasSunny=true; }
+        if(hasSize && hasStyle && hasOther && hasSound && hasHide && hasSunny) break;
     }
     for(int size:{80,104,128,160,200}) if(size==valSize) prefs.height=valSize;
     // Older versions saved a human default, so only restore those looks
@@ -135,6 +136,7 @@ void parseDesktopIni(const CharT* data,size_t count,Preferences& prefs) {
         prefs.look=Look(valStyle);
     prefs.sound=valSound!=0;
     prefs.hideFullscreen=valHide!=0;
+    prefs.sunny=valSunny!=0;
 }
 
 bool writeAll(const wchar_t* target,const char* data,DWORD bytes) {
@@ -192,11 +194,11 @@ struct Settings {
         char buf[256];
         const int len=int(prefs.look)<humanLookCount
             ? std::snprintf(buf,sizeof(buf),
-                "[Desktop]\r\nSize=%d\r\nStyle=%d\r\nOtherLooks=1\r\nSound=%d\r\nHideFullScreen=%d\r\n",
-                prefs.height,int(prefs.look),int(prefs.sound),int(prefs.hideFullscreen))
+                "[Desktop]\r\nSize=%d\r\nStyle=%d\r\nOtherLooks=1\r\nSound=%d\r\nHideFullScreen=%d\r\nWhaleSunny=%d\r\n",
+                prefs.height,int(prefs.look),int(prefs.sound),int(prefs.hideFullscreen),int(prefs.sunny))
             : std::snprintf(buf,sizeof(buf),
-                "[Desktop]\r\nSize=%d\r\nStyle=%d\r\nSound=%d\r\nHideFullScreen=%d\r\n",
-                prefs.height,int(prefs.look),int(prefs.sound),int(prefs.hideFullscreen));
+                "[Desktop]\r\nSize=%d\r\nStyle=%d\r\nSound=%d\r\nHideFullScreen=%d\r\nWhaleSunny=%d\r\n",
+                prefs.height,int(prefs.look),int(prefs.sound),int(prefs.hideFullscreen),int(prefs.sunny));
         if(len<=0 || len>=int(sizeof(buf))) return;
         std::wstring tmp=directory+L"\\preferences.ini.tmp."+std::to_wstring(GetCurrentProcessId());
         // Never write the settings in place: a full disk would erase them.

@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <string>
 #include <utility>
 
 #pragma comment(lib, "user32")
@@ -27,7 +28,8 @@ constexpr int sizes[] = {80, 104, 128, 160, 200};
 
 bool poseEqual(const Pose& a, const Pose& b) {
     auto same = [](float u, float v) { return std::abs(u - v) <= 5e-5f; };
-    if (a.clip != b.clip || a.facing != b.facing || !same(a.phase, b.phase) || !same(a.blend, b.blend) ||
+    if (a.clip != b.clip || a.facing != b.facing || a.sunny != b.sunny ||
+        !same(a.phase, b.phase) || !same(a.blend, b.blend) ||
         !same(a.yaw, b.yaw) || !same(a.pitch, b.pitch) ||
         !same(a.gazeX, b.gazeX) || !same(a.gazeY, b.gazeY) ||
         !same(a.lean, b.lean) || !same(a.direction, b.direction))
@@ -38,9 +40,9 @@ bool poseEqual(const Pose& a, const Pose& b) {
     }
     return true;
 }
-constexpr Look mainLooks[] = {Look::Cat, Look::Whale};
 enum Command : int {
-    studio = openStudioCommand, visibility, sound, fullscreen, quit, otherLooks, styleBase = 1010, sizeBase = 1000
+    studio = openStudioCommand, visibility, sound, fullscreen, quit, otherLooks,
+    confidentWhale, sunnyWhale, styleBase = 1010, sizeBase = 1000
 };
 
 double seconds() {
@@ -231,6 +233,10 @@ struct Desktop::State {
         case visibility: prefs->visible = !prefs->visible; break;
         case sound: prefs->sound = !prefs->sound; break;
         case fullscreen: prefs->hideFullscreen = !prefs->hideFullscreen; break;
+        case confidentWhale: case sunnyWhale:
+            prefs->look = Look::Whale;
+            prefs->sunny = id == sunnyWhale;
+            break;
         default:
             if (id>=styleBase && id<styleBase+lookCount) {
                 prefs->look=Look(id-styleBase);
@@ -267,8 +273,12 @@ struct Desktop::State {
         SetMenuDefaultItem(menu, studio, FALSE);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, flag(prefs->visible), visibility, L"顯示 Gemini(&V)");
-        for (Look look : mainLooks)
-            AppendMenuW(looks, flag(prefs->look == look), styleBase + int(look), lookNames[int(look)]);
+        AppendMenuW(looks, flag(prefs->look == Look::Cat), styleBase + int(Look::Cat), lookNames[int(Look::Cat)]);
+        for (int variant=0; variant<int(ARRAYSIZE(whaleExpressions)); ++variant) {
+            const auto label=std::wstring(lookNames[int(Look::Whale)])+L"・"+whaleExpressions[variant];
+            AppendMenuW(looks, flag(prefs->look == Look::Whale && prefs->sunny == (variant!=0)),
+                        confidentWhale + variant, label.c_str());
+        }
         // A native cascading submenu opens on hover. Wait for explicit activation instead.
         AppendMenuW(looks,flag(int(prefs->look)<humanLookCount),otherLooks,L"其他…");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(looks), L"角色風格(&L)");
@@ -450,6 +460,7 @@ struct Desktop::State {
         } else {
             pet = follow.tick(now, p, bounds, float(height), prefs->look);
         }
+        pet.pose.sunny = prefs->look == Look::Whale && prefs->sunny;
         const bool resized = surface.side != side;
         if (!surface.resize(side)) return pause(500);
         if (resized) invalidateCache();
@@ -522,7 +533,7 @@ struct Desktop::State {
             // Save the row before the first menu closes, including for keyboard users.
             if(self->menuOpen && LOWORD(wp)==otherLooks && lp) {
                 RECT row{};
-                if(GetMenuItemRect(nullptr,reinterpret_cast<HMENU>(lp),ARRAYSIZE(mainLooks),&row))
+                if(GetMenuItemRect(nullptr,reinterpret_cast<HMENU>(lp),1+ARRAYSIZE(whaleExpressions),&row))
                     self->otherAnchor={row.left,row.top};
             }
             break;

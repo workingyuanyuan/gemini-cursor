@@ -178,6 +178,11 @@ void smoke(const wchar_t* exe) {
             check(prefs.read(L"Style")==i,"Tray style selection");
             check(prefs.read(L"OtherLooks")== (i<humanLookCount ? 1 : -1),"Tray Other flag");
         }
+        check(prefs.read(L"WhaleSunny")==0,"Original whale expression by default");
+        send(pet,WM_COMMAND,1008);
+        check(prefs.read(L"WhaleSunny")==1,"Open smile from tray");
+        send(pet,WM_COMMAND,1007);
+        check(prefs.read(L"WhaleSunny")==0,"Confident pose from tray");
         printf("5 size preferences / %d tray styles / settings saved\n",lookCount);
     } else printf("Existing settings directory: skipped settings edits\n");
     auto open=[&]() {
@@ -271,12 +276,22 @@ void smoke(const wchar_t* exe) {
         check(capturedWindow(studio)==studio,"Orbit drag returns in the 3D look");
         send(studio,WM_LBUTTONUP,0,point);
         send(studio,WM_KEYDOWN,'6');
+        RECT client{};
+        check(GetClientRect(studio,&client)!=FALSE,"Studio width for expression control");
+        const float scale=std::max(.28f,std::min({GetDpiForWindow(studio)/96.f,client.right/966.f,client.bottom/680.f}));
+        const float split=std::clamp(client.right/scale*.3525f,355.f,455.f);
+        clickStudio(studio,split+331,120);
+        check(prefs.read(L"WhaleSunny")==1,"Choose smile in the Library");
         printf("Studio look menu / scoped shortcuts / Esc / mouse selection passed\n");
     }
     for(int key:{VK_SPACE,VK_RIGHT,VK_DOWN,int('B'),int('P')})
         send(studio,WM_KEYDOWN,key);
     if(prefs.owned) {
         // Drive only our playground. Never inject a system-wide mouse click.
+        clickStudio(studio,247,120);
+        check(prefs.read(L"WhaleSunny")==0,"Switch to original pose in the playground");
+        clickStudio(studio,331,120);
+        check(prefs.read(L"WhaleSunny")==1,"Choose smile in the playground");
         paintStudio(studio);
         RECT area{};
         check(GetClientRect(studio,&area)!=FALSE,"Studio client area");
@@ -314,6 +329,7 @@ void smoke(const wchar_t* exe) {
         Process whale(exe);
         send(desktopFor(whale),WM_COMMAND,1000+104);
         check(prefs.read(L"Style")==int(Look::Whale),"Whale survives a restart without Other flag");
+        check(prefs.read(L"WhaleSunny")==1,"Whale smile survives a restart");
         check(prefs.read(L"OtherLooks")==-1,"Whale does not write Other flag");
         stop(whale);
 

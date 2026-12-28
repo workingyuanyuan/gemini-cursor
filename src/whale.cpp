@@ -100,6 +100,12 @@ Action sample(Clip clip,float t,const Pose& pose) {
     a.tail=6*s;
     a.ears=3*c;
     a.curl=4*s;
+    if(pose.sunny && clip!=Clip::Both) {
+        // Start gestures at the chest. Pointing can then extend just one arm.
+        a.left=a.right=Arm{{48,67},{10,20}};
+        a.nod+=2.2f+.9f*s;
+        a.mouth=.90f+.055f*s;
+    }
     switch(clip) {
     case Clip::Idle:
         a.blink=pulse(t,.305f,.321f,.339f,.357f)+pulse(t,.79f,.81f,.82f,.84f);
@@ -118,7 +124,7 @@ Action sample(Clip clip,float t,const Pose& pose) {
         a.ears=power*12*sinf(2*w);
         a.hair-=5*step;
         a.skirt=step*5;
-        a.mouth=run?.68f+.18f*s:.29f;
+        if(!pose.sunny) a.mouth=run?.68f+.18f*s:.29f;
         for(float side:{-1.f,1.f}) {
             float f=step*side;
             auto& arm=side<0?a.left:a.right;
@@ -147,7 +153,7 @@ Action sample(Clip clip,float t,const Pose& pose) {
         a.nod=-dir*k*11;
         a.ears+=10*k;
         a.tail+=11*k;
-        a.mouth=.86f*k;
+        a.mouth=mix(a.mouth,.86f,k);
         if(clip==Clip::Right) a.wink=pulse(t,.12f,.22f,.62f,.79f);
         if(chasing) {
             a.step=s*.78f;
@@ -175,7 +181,7 @@ Action sample(Clip clip,float t,const Pose& pose) {
         a.ears=(wake?-10.f:13.f)*k;
         a.bob=(wake?46*(1-ease(t,0,.36f)):-31*k*(1+bounce));
         a.jump=wake?0:k;
-        a.mouth=k;
+        a.mouth=wake?k:mix(a.mouth,1.f,k);
         a.blink=wake?1-ease(t,.61f,.69f):k;
         if(!wake) a.face=Face::Happy;
         a.tail=-12*k+7*s;
@@ -260,6 +266,7 @@ enum BrushId {
     BFinLight, BFinDark, BHeadband,
     BDizzy, BHappy, BClosedLid, BClosedCrease,
     BMouthMid, BMouthLo, BMouthOuter, BMouthInner,
+    BFringe, BBrow, BIris, BPupil, BSea, BLight, BSmile,
     BBub0, BBub1, BBub2, BGlintFill, BGlintOut, BSitTail, BAccentBlue,
     BrushCount
 };
@@ -281,6 +288,9 @@ struct Whale::Cache {
     Geom rightWhite, rightIris, leftWhite, leftIris;
     Geom rightLid, leftLid, dizzySpiral, happyArc, happyLash, closedLid, closedCrease;
     Geom mouthOuter, mouthInner;
+    Geom browCover[2], forehead[2], hairline[2], brow, roundWhite, roundLash, irisLight;
+    Geom smile, tongue, tooth, gem;
+    Geom profileSkin, profileBrow, quarterSkin, quarterBrow, farSkin, farBrow;
     Geom glintStar, waitQ, sleepZ;
     Geom sitTailBase, sitTailLayer, sitBodyLayer;
     Geom sleepTailLayer, sleepBodyLayer;
@@ -340,6 +350,13 @@ struct Whale::Cache {
         solid(BMouthLo,0xffb2a2);
         solid(BMouthOuter,0xbe515c);
         solid(BMouthInner,0xff9e95);
+        solid(BFringe,0x4b60a2);
+        solid(BBrow,0x273160);
+        solid(BIris,0x253772);
+        solid(BPupil,0x181c46);
+        solid(BSea,0x447fcc);
+        solid(BLight,0x8edaff);
+        solid(BSmile,0x9c4144);
         solid(BBub0,0x315fb4);
         solid(BBub1,0x8adaff);
         solid(BBub2,0xbceaff);
@@ -475,6 +492,35 @@ struct Whale::Cache {
         mouthOuter=closed({{548,654},{574,661,618,657,641,651},
               {644,733,550,738,548,654}});
         mouthInner=closed({{557,681},{575,671,609,665,633,681},{618,720,574,728,557,681}});
+
+        // The smiling eyes share one drawing mirrored about the fringe.
+        browCover[0]=open({{420,468},{443,480,495,511,519,514}});
+        browCover[1]=open({{444,463},{469,480,506,509,536,519}});
+        forehead[0]=closed({{407,536},{474,417},{474,456,484,497,504,536}});
+        forehead[1]=closed({{412,536},{450,490,472,455,489,416},{490,463,506,506,524,536}});
+        hairline[0]=open({{407,536},{474,417},{474,456,484,497,504,536}});
+        hairline[1]=open({{412,536},{450,490,472,455,489,416},{490,463,506,506,524,536}});
+        brow=open({{438,488},{450,475,472,470,489,479}});
+        roundWhite=closed({{389,591},{399,522,502,492,538,579},
+                           {568,671,408,694,389,591}});
+        roundLash=closed({{379,592},{384,582,389,567,401,553},{396,551,392,544,392,538},
+                          {399,543,404,544,411,543},{418,536,427,530,436,527},
+                          {431,523,430,518,429,513},{438,520,445,521,451,521},
+                          {495,511,532,544,541,585},{512,513,401,527,397,613},
+                          {391,607,385,604,379,592}});
+        irisLight=closed({{-41,13},{-25,-14,25,-14,41,13},
+                          {37,62,-37,62,-41,13}});
+        smile=closed({{558,663},{576,656,607,659,626,658},{643,682,627,722,595,723},
+                      {568,724,547,691,558,663}});
+        tongue=closed({{560,691},{573,670,603,664,629,680},{627,727,572,737,560,691}});
+        tooth=closed({{606,661},{611,671,616,672,620,661}});
+        gem=closed({{593,788},{610,805},{593,822},{576,805}});
+        profileSkin=closed({{946,293},{970,257},{987,247},{1000,286}});
+        profileBrow=open({{961,272},{973,260,983,259,994,264}});
+        quarterSkin=closed({{359,289},{375,246},{384,246},{410,284}});
+        quarterBrow=open({{366,264},{373,257,387,256,399,263}});
+        farSkin=closed({{258,286},{270,256},{277,287}});
+        farBrow=open({{261,273},{264,269,269,268,275,269}});
 
         // Separate the shoes just under the hem. The profile has a single
         // visible shoe in the original, so both legs share that drawing.
@@ -743,11 +789,79 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 stroke(cache.closedCrease,3,BClosedCrease);
             }
         }
+        void sunnyEye(const Matrix& face,bool right,float blink,Face mood,float gx,float gy) {
+            auto m=right?Matrix::Scale(-1,1)*move(1183,-6)*face:face;
+            transform(m);
+            // Remove the original sloping brow across both the skin and bangs.
+            stroke(cache.browCover[right],7,BFringe);
+            fill(cache.forehead[right],brush(BSkin));
+            stroke(cache.hairline[right],4,BInk);
+            transform(face);
+            fill(right?cache.rightLid:cache.leftLid,brush(BSkin));
+            transform(move(right?16.f:0.f,0)*m);
+            stroke(cache.brow,4,BBrow);
+            if(mood==Face::Dizzy || blink>=.73f) {
+                transform(move(466,600)*m);
+                if(mood==Face::Dizzy) stroke(cache.dizzySpiral,15,BDizzy);
+                else {
+                    stroke(cache.happyArc,18,BHappy);
+                    stroke(cache.happyLash,10,BHappy);
+                }
+                return;
+            }
+            auto lid=scale(1,1-.96f*blink,467,600)*m;
+            transform(lid);
+            fill(cache.roundWhite,brush(BWhite));
+            auto iris=Matrix::Scale(1.04f,1.05f)*move(472+(right?-1.f:1.f)*gx*12,596+gy*5)*lid;
+            transform(iris);
+            dot(0,0,46,56,BPupil);
+            dot(0,0,42,53,BIris);
+            fill(cache.irisLight,brush(BSea));
+            dot(0,34,26,17,BLight);
+            dot(0,0,12,17,BPupil);
+            dot(right?20.f:-20.f,-28,13,13,BWhite);
+            dot(right?-3.f:3.f,-35,4,4,BWhite);
+            transform(lid);
+            fill(cache.roundLash,brush(BHappy));
+        }
+        void sunnySmile(const Matrix& face,float amount) {
+            transform(face);
+            dot(596,662,48,16,BSkin);
+            dot(584,636,4,3,BWhite);
+            transform(scale(1,amount,595,657)*face);
+            fill(cache.smile,brush(BMouthOuter));
+            fill(cache.tongue,brush(BMouthInner));
+            fill(cache.tooth,brush(BWhite));
+            stroke(cache.smile,4,BSmile);
+        }
+        // Work in the turnaround sheet's coordinates so the smile follows
+        // the same mirror, lean and pivot as the head in both spin and travel.
+        void turnedSmile(const Matrix& body,bool profile) {
+            transform(body);
+            if(profile) {
+                fill(cache.profileSkin,brush(BSkin));
+                stroke(cache.profileBrow,2.5f,BBrow);
+                dot(924,381,10,5,BSkin);
+                sunnySmile(move(-595,-658)*Matrix::Scale(.24f,.34f)*
+                           Matrix::Skew(12,0)*move(924,378)*body,1.f);
+            } else {
+                fill(cache.quarterSkin,brush(BSkin));
+                stroke(cache.quarterBrow,2.5f,BBrow);
+                fill(cache.farSkin,brush(BSkin));
+                stroke(cache.farBrow,2,BBrow);
+                sunnySmile(move(-595,-658)*Matrix::Scale(.48f,.51f)*move(317,373)*body,1.f);
+            }
+        }
         void expression(const Matrix& face,const Action& a,const Pose& pose) {
             float gx=pose.gazeX,gy=pose.gazeY;
             if(a.face==Face::Curious) { gx=-.9f;gy=-.9f; }
-            eye(face,false,a.blink,a.face,gx,gy);
-            eye(face,true,std::max(a.wink,a.blink),a.wink>.5f?Face::Happy:a.face,gx,gy);
+            if(pose.sunny) {
+                sunnyEye(face,false,a.blink,a.face,gx,gy);
+                sunnyEye(face,true,std::max(a.blink,a.wink),a.face,gx,gy);
+            } else {
+                eye(face,false,a.blink,a.face,gx,gy);
+                eye(face,true,std::max(a.wink,a.blink),a.wink>.5f?Face::Happy:a.face,gx,gy);
+            }
             if(a.mouth<.1f) return;
             transform(face);
             dot(596,662,45,15,BSkin);
@@ -755,6 +869,8 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 dot(596,682,28*a.mouth+10,32*a.mouth+9,BLip);
                 dot(596,682,28*a.mouth+5,32*a.mouth+4,BMouthMid);
                 dot(596,685+11*a.mouth,20*a.mouth+6,14*a.mouth+4,BMouthLo);
+            } else if(pose.sunny) {
+                sunnySmile(face,a.mouth);
             } else {
                 transform(scale(.82f+.18f*a.mouth,a.mouth,595,657)*face);
                 shape(cache.mouthOuter,brush(BMouthOuter),5,BLip);
@@ -799,6 +915,12 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 float blink=sleepy?ease(p.phase,0,.055f):
                             1-ease(p.phase,.10f,.13f)+pulse(phase,.59f,.61f,.64f,.67f);
                 auto face=Matrix::Scale(.606f,.606f)*move(9,10)*m;
+                if(p.sunny) {
+                    sunnyEye(face,false,blink,Face::Happy,0,0);
+                    sunnyEye(move(7,0)*face,true,blink,Face::Happy,0,0);
+                    sunnySmile(move(3,0)*face,.85f);
+                    return;
+                }
                 eye(face,false,blink,Face::Proud,0,0);
                 eye(move(7,0)*face,true,blink,Face::Proud,0,0);
                 return;
@@ -833,7 +955,8 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
         }
         // Successive three-quarter, profile and back drawings share a pivot at
         // the shoes. Projected width changes between the key angles.
-        bool spin(float t,const Matrix& scene,bool effects) {
+        bool spin(const Pose& pose,const Matrix& scene,bool effects) {
+            const float t=pose.phase;
             float cycle=2*ease(t,0,1);
             float angle=(cycle-floorf(cycle))*360;
             float yaw=angle>180?360-angle:angle;
@@ -859,6 +982,7 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                    rotate(3*sinf(arc),0,0)*move(610,1231-lift)*scene;
             transform(m);
             dc->DrawBitmap(turn,&crop,1,D2D1_INTERPOLATION_MODE_LINEAR,&crop);
+            if(pose.sunny && !back) turnedSmile(m,profile);
             return true;
         }
         void accents(const Pose& pose,const Action& a,const Matrix& body,const Matrix& face,
@@ -963,7 +1087,9 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             }
             transform(body);
             fill(view.body,sheet);
+            if(pose.sunny && !away) turnedSmile(body,side);
             if(side) {
+                transform(body);
                 fill(cache.sideBodice,brush(BSkirtBase));
                 stroke(cache.sideSeam,4);
                 fill(cache.sideApron,brush(BSock));
@@ -993,7 +1119,7 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 nap(seated,scene,false);
                 return;
             }
-            if(pose.clip==Clip::Spin && spin(pose.phase,scene,effects)) return;
+            if(pose.clip==Clip::Spin && spin(pose,scene,effects)) return;
             auto a=motion(pose);
             float fit=1-.15f*fabsf(sinf(a.roll*tau/180));
             auto base=rotate(a.roll,625,637)*scale(fit,fit,625,637)*scene;
@@ -1006,6 +1132,11 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             arm(body,a.left,false,true);
             arm(body,a.right,true,true);
             dress(body,a.skirt);
+            if(pose.sunny) {
+                transform(body);
+                shape(cache.gem,brush(BSea),5,BGlintFill);
+                dot(590,801,5,5,BLight);
+            }
             head(face,a.curl,a.ears);
             expression(face,a,pose);
             arm(body,a.left,false,false);
