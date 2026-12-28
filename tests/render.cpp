@@ -536,7 +536,7 @@ int dragonAudit(Renderer& r) {
     static_assert(int(Look::DragonGirl)==6 && int(Look::Dragon)==7);
     constexpr int size=128,side=2*((17*size+19)/20),bytes=side*side*4;
     constexpr float degree=.01745329252f;
-    const Shot shot{side,side,float(size),-28*degree,.055f,false,false};
+    const Shot shot{side,side,float(size),-19*degree,.055f,false,false};
     auto draw=[&](const Pose& pose) { return r.draw(pose,shot,Renderer::DesktopSlot); };
     Pose idle;
     r.setLook(Look::Cat);
@@ -566,9 +566,10 @@ int dragonAudit(Renderer& r) {
             return 5;
         }
     }
-    const int chest=jointIndex("Chest"),leftWing=jointIndex("Wing.L"),rightWing=jointIndex("Wing.R");
+    const int head=jointIndex("Head"),chest=jointIndex("Chest");
+    const int leftWing=jointIndex("Wing.L"),rightWing=jointIndex("Wing.R");
     const int leftTip=jointIndex("WingTip.L"),rightTip=jointIndex("WingTip.R");
-    if(chest<0 || leftWing<0 || rightWing<0 || leftTip<0 || rightTip<0 ||
+    if(head<0 || chest<0 || leftWing<0 || rightWing<0 || leftTip<0 || rightTip<0 ||
        resting[leftWing].parent!=chest || resting[rightWing].parent!=chest ||
        resting[leftTip].parent!=leftWing || resting[rightTip].parent!=rightWing) {
         fprintf(stderr,"Dragon rig is missing the wing chains from the chest\n");
@@ -593,6 +594,64 @@ int dragonAudit(Renderer& r) {
             std::hypot(x-right.x,y-right.y)<size/9.f)) ++purpleEyes;
     }
     bool failed=opaque<size*size/10 || white<opaque/5 || lavender<16 || purpleEyes<8;
+
+    for(int h:{80,size}) {
+        const int frontSide=2*((17*h+19)/20);
+        const Shot front{frontSide,frontSide,float(h),0,0,false,false};
+        px=r.draw(idle,front,Renderer::DesktopSlot);
+        if(!px) return 3;
+        const auto& joints=r.joints();
+        const int center=int(joints[chest].x);
+        const auto solid=[&](int x,int y) {
+            return x>=0 && x<frontSide && y>=0 && y<frontSide && px[4*(y*frontSide+x)+3]>=128;
+        };
+        const auto span=[&](int y) {
+            if(!solid(center,y)) return 0;
+            int first=center,last=center;
+            while(first>0 && solid(first-1,y)) --first;
+            while(last+1<frontSide && solid(last+1,y)) ++last;
+            return last-first+1;
+        };
+        // The front camera uses .95 of the standing scale. Measure continuous
+        // spans through the body axis so detached wing edges do not count.
+        const float scale=.95f*h/820.f;
+        const auto row=[&](float offset) { return int(std::lround(joints[chest].y+offset*scale)); };
+        const int cheeks=int((joints[leftEye].y+joints[rightEye].y)*.5f);
+        const int shoulders=row(19);
+        const int neckTop=row(-88),neckBottom=row(-49);
+        int neckWidth=frontSide;
+        bool connected=true;
+        for(int y=cheeks;y<=shoulders;++y) {
+            connected&=solid(center,y);
+            if(y>=neckTop && y<=neckBottom) neckWidth=std::min(neckWidth,span(y));
+        }
+        const int cheekWidth=span(cheeks),shoulderWidth=span(shoulders);
+        if(!connected || neckWidth<h/16 || 5*neckWidth>=4*std::min(cheekWidth,shoulderWidth)) {
+            fprintf(stderr,"%d px dragon front: cheeks %d, neck %d, shoulders %d, connected %d\n",
+                    h,cheekWidth,neckWidth,shoulderWidth,int(connected));
+            failed=true;
+        }
+
+        for(Clip clip:{Clip::Meow,Clip::Sit}) {
+            Pose gesture=idle;
+            gesture.clip=clip;
+            gesture.phase=.4f;
+            px=r.draw(gesture,front,Renderer::DesktopSlot);
+            if(!px) return 3;
+            const auto& skull=r.joints()[head];
+            const auto& torso=r.joints()[chest];
+            for(int step=0;step<=h/4;++step) {
+                const float t=float(step)/(h/4);
+                const int x=int(skull.x+t*(torso.x-skull.x));
+                const int y=int(skull.y+t*(torso.y-skull.y));
+                if(solid(x,y)) continue;
+                fprintf(stderr,"%d px dragon clip %d has a head-to-chest gap at (%d,%d)\n",
+                        h,int(clip),x,y);
+                failed=true;
+                break;
+            }
+        }
+    }
 
     // Measure each appendage relative to its own base so a body bob alone cannot pass.
     const int tip[]={leftTip,rightTip,tailTip};

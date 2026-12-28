@@ -58,7 +58,7 @@ def organize(rig):
 
 
 def workspaces(model_name):
-    view_angle = {'GeminiCat': 39, 'WhiteDragon': 28}.get(model_name, 0)
+    view_angle = {'GeminiCat': 39, 'WhiteDragon': 19}.get(model_name, 0)
     # Layout opens on the character. Animation pairs the same preview with
     # a rig view and the action picker on the selected armature.
     for name in ('Layout', 'Animation', 'Modeling'):

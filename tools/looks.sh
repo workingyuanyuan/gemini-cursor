@@ -18,7 +18,7 @@ for n in 0 1 2 3 4 5 6 7; do
   wink=.48
   case "$n" in
     4|7)
-      if [[ $n == 7 ]]; then yaw=-28; else yaw=-39; fi
+      if [[ $n == 7 ]]; then yaw=-19; else yaw=-39; fi
       alternate_phase=.133333
       wink=$alternate_phase
       ;;

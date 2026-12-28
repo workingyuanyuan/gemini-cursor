@@ -88,7 +88,7 @@ struct Film {
             const Look look=Look(k);
             const bool cat=look==Look::Cat,whale=look==Look::Whale;
             Pose pose=p;
-            const float angle=isFlat(look)?0.f:isQuadruped(look)?(cat?-39.f:-28.f)+6*std::sin(t*.82f):yaw;
+            const float angle=isFlat(look)?0.f:isQuadruped(look)?(cat?-39.f:-19.f)+6*std::sin(t*.82f):yaw;
             if(isQuadruped(look) && isStrike(pose.clip)) pose.blend=ease(t,slashAt,slashAt+.04f);
 
             const float x=margin+(k%columns)*(cardWidth+gap);

@@ -34,6 +34,15 @@ def geometry(m):
     vertices['joints']=np.where(w==0,0,joints)
     vertices['skin']=w
     idx=np.concatenate(m.indices)[:,::-1].copy().astype('<u4')
+    # Flat meshes don't need a material ID in the native pigment pass.
+    # Named regions let the dragon shader ink overlaps between white parts.
+    if any(name=='Porcelain' for name,_ in m.sections):
+        assert np.all(mat==FLAT)
+        regions={'Porcelain':1}
+        vertices['rgba'][:,3]=np.concatenate([
+            np.full(len(v[0]),regions.setdefault(name,len(regions)+1),dtype='u1')
+            for (name,_),v in zip(m.sections,m.verts)
+        ])
     if not np.all(mat==FLAT):
         vertices['shade']=ambient(vertices,idx)
     vertices['shade'][:,2]=np.concatenate([

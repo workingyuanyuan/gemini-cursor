@@ -45,7 +45,7 @@ struct CatVertex {
 };
 struct CatFragment {
     float4 position:SV_POSITION;
-    float3 color:COLOR0;
+    float4 color:COLOR0;
 };
 CatFragment skinVertexCat(CatVertex v) {
     float3x4 m=skin[v.joints.x]*v.weights.x+skin[v.joints.y]*v.weights.y+
@@ -53,7 +53,7 @@ CatFragment skinVertexCat(CatVertex v) {
     float3 p=mul(m,float4(v.position,1));
     CatFragment f;
     f.position=float4(p.x*2*size.z/(820*size.x),p.y*2*size.z/(820*size.y),.50-p.z/2300,1);
-    f.color=v.rgba.rgb;
+    f.color=v.rgba;
     return f;
 }
 
@@ -176,7 +176,7 @@ float4 pigment(Fragment f) : SV_Target {
 }
 
 float4 pigmentCat(CatFragment f) : SV_Target {
-    return float4(f.color,1);
+    return f.color;
 }
 
 float4 canvasVertex(uint id:SV_VERTEXID) : SV_POSITION {
@@ -311,7 +311,7 @@ float4 finishCat(float4 frag:SV_POSITION) : SV_Target {
     int2 p=int2(frag.xy)*ss;
     // The snow-white dragon needs a smaller violet rim than the indigo cat.
     bool dragon=options.w==7;
-    int radius=max(1,(int)round(((dragon?.010:.024)*size.z+.18)*size.w));
+    int radius=max(1,(int)round(((dragon?.011:.024)*size.z+.18)*size.w));
     int a=(int)round(.924*radius),b=(int)round(.383*radius);
     float4 c=0;
     [loop] for(int j=0;j<ss;j++) {
@@ -319,13 +319,23 @@ float4 finishCat(float4 frag:SV_POSITION) : SV_Target {
             int2 q=p+int2(i,j);
             float z=depthAt(q);
             if(z<.9999) {
-                float3 pigment=pigmentMap.Load(int3(q,0)).rgb;
+                float4 paint=pigmentMap.Load(int3(q,0));
+                float3 pigment=paint.rgb;
                 if(dragon) {
-                    // Gently separate white overlapping limbs and the chin.
-                    int d=max(1,radius>>1);
-                    float2 jump=float2(depthAt(q+int2(d,0))+depthAt(q-int2(d,0)),
-                                       depthAt(q+int2(0,d))+depthAt(q-int2(0,d)))-2*z;
-                    pigment*=lerp(1,float3(.75,.67,.88),smoothstep(.022,.065,max(jump.x,jump.y)));
+                    // Ink adjacent parts on one side only. The face and neck
+                    // share a region so the chin blends into the chest.
+                    int d=max(1,(int)round(.009*size.w*size.z));
+                    int2 dx=int2(d,0),dy=int2(0,d);
+                    float4 tags=float4(pigmentMap.Load(int3(q+dx,0)).a,pigmentMap.Load(int3(q-dx,0)).a,
+                                       pigmentMap.Load(int3(q+dy,0)).a,pigmentMap.Load(int3(q-dy,0)).a);
+                    float neighbour=max(max(tags.x,tags.y),max(tags.z,tags.w));
+                    float ink=neighbour>paint.a+.001 ? .89 : 0;
+                    // Fade out the interior contour where two white surfaces meet.
+                    if(paint.a<1.5/255) {
+                        float2 jump=float2(depthAt(q+dx)+depthAt(q-dx),depthAt(q+dy)+depthAt(q-dy))-2*z;
+                        ink=max(ink,.84*smoothstep(12,46,2300*max(jump.x,jump.y)));
+                    }
+                    pigment=lerp(pigment,float3(.31,.16,.37),ink);
                 }
                 c+=float4(pigment,1);
             }
@@ -335,7 +345,7 @@ float4 finishCat(float4 frag:SV_POSITION) : SV_Target {
                 float4 opposite=float4(depthAt(q-int2(a,b)),depthAt(q-int2(-a,b)),
                                        depthAt(q-int2(b,-a)),depthAt(q-int2(-b,-a)));
                 float coverage=saturate(ringCoverage(q,radius)+dot(1-step(.9999,min(offAxis,opposite)),1));
-                c+=coverage*(dragon?float4(.34,.22,.47,1):float4(1,1,1,1));
+                c+=coverage*(dragon?float4(.31,.16,.37,1):float4(1,1,1,1));
             }
         }
     }

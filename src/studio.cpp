@@ -142,7 +142,7 @@ struct Studio::State {
 
     Look lastLook=Look::Mist, viewLook=Look::Mist;
     bool lastSunny=false;
-    static float defaultYaw(Look look) { return look==Look::Cat?-39.f:look==Look::Dragon?-28.f:-8.f; }
+    static float defaultYaw(Look look) { return look==Look::Cat?-39.f:look==Look::Dragon?-19.f:-8.f; }
     LookMenu menu=LookMenu::Closed;
     float W=designW,H=designH,scale=1,split=407;
     Rect stage{}, timeline{};
