@@ -610,8 +610,10 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                    slot.hand.x!=h.x || slot.hand.y!=h.y) {
                     float length=std::hypot(dx,dy);
                     Point cuffPt=mix(h,e,std::min(38.f/std::max(length,1.f),.78f));
-                    slot.sleeve=buildPath(factory,{{0,0},{.45f*e.x,.4f*e.y-10,e.x,e.y,e.x,e.y},{cuffPt.x,cuffPt.y}},false);
-                    slot.highlight=buildPath(factory,{{9,-16},{.42f*e.x,.4f*e.y-23,e.x-12,e.y-20,e.x-7,e.y-19}},false);
+                    auto sleeve=buildPath(factory,{{0,0},{.45f*e.x,.4f*e.y-10,e.x,e.y,e.x,e.y},{cuffPt.x,cuffPt.y}},false);
+                    auto highlight=buildPath(factory,{{9,-16},{.42f*e.x,.4f*e.y-23,e.x-12,e.y-20,e.x-7,e.y-19}},false);
+                    slot.sleeve=std::move(sleeve);
+                    slot.highlight=std::move(highlight);
                     slot.elbow=e;
                     slot.hand=h;
                     slot.hasSleeve=true;
@@ -1001,10 +1003,12 @@ void Whale::draw(ID3D11RenderTargetView* target,const Pose& pose,const Shot& sho
         canvas->PopAxisAlignedClip();
         canvas->EndDraw();
         canvas->SetTarget(nullptr);
+        cache->clearTargets();
         throw;
     }
     canvas->PopAxisAlignedClip();
     auto result=canvas->EndDraw();
     canvas->SetTarget(nullptr);
+    if(FAILED(result)) cache->clearTargets();
     check(result,"Whale draw");
 }

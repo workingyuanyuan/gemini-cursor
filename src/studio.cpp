@@ -148,6 +148,7 @@ struct Studio::State {
     bool inPlay=false,playing=true,showBones=false,tracking=false,tabMode=false;
     bool modal=false, rightCapture=false, classRegistered=false, locked=false, wtsRegistered=false;
     UINT timerInterval=0;
+    bool pointerWake=false;
     WPARAM carriedButtons=0;
     double tickAt=0,toastAt=0,lastSound=0,retryPaintAt=0,retryTilesAt=0;
     std::wstring toast;
@@ -209,7 +210,7 @@ struct Studio::State {
         UINT delay=renderer->software()?63:16;
         if(inPlay && !demo.has_value() && toast.empty() && retryPaintAt==0 && !hasPendingTiles()) {
             const UINT floorMs=renderer->software()?32:16;
-            delay=std::max(floorMs,UINT(1000/std::clamp(pet.fps,1,60)-1));
+            delay=pointerWake?floorMs:std::max(floorMs,UINT(1000/std::clamp(pet.fps,1,60)-1));
         }
         if(timerInterval!=delay) {
             if(timerInterval==0) tickAt=clockTime();
@@ -1121,6 +1122,7 @@ struct Studio::State {
         if(inPlay) updatePlay(now);
         else if(playing)
             phase=std::fmod(phase+float(elapsed)*speeds[speedIndex]/info(selected).seconds,1.f);
+        pointerWake=false;
         if(!toast.empty() && now-toastAt>2.6) { toast.clear(); invalidate(); }
         if(inPlay || playing || !toast.empty() || (now>=retryTilesAt && hasPendingTiles())) invalidate();
         syncTimer();
@@ -1181,9 +1183,9 @@ struct Studio::State {
                 syncTimer();
                 invalidate();
             } else if(pointerMoved) {
-                const UINT fastMs=renderer->software()?32:16;
-                if(timerInterval>fastMs && SetTimer(hwnd,1,fastMs,nullptr))
-                    timerInterval=fastMs;
+                // Stay fast until the next tick, even if a paint comes first.
+                pointerWake=true;
+                syncTimer();
             }
             if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) probe.wheel=GET_WHEEL_DELTA_WPARAM(wp);
             // Only the physical left button starts a pet drag. Other controls
@@ -1437,6 +1439,8 @@ struct Studio::State {
             if(s->held==orbit && !s->inPlay) { s->resetFilm();s->invalidate(); }
             s->held=none;
             s->probe.left=s->probe.middle=s->probe.right=false;
+            // A drag released outside the window sends no WM_MOUSELEAVE.
+            if(s->onLeave) s->onLeave();
             return 0;
         case WM_MOUSELEAVE:
             s->hover=none; s->tracking=false;
@@ -1463,7 +1467,12 @@ struct Studio::State {
         return DefWindowProcW(hwnd,msg,wp,lp);
     }
     bool ensureResources() {
-        return style.shapes || style.start();
+        if(style.shapes) return true;
+        // Keep a half-started set of fonts from passing the check on a retry.
+        Typeface fresh;
+        if(!fresh.start()) return false;
+        style=std::move(fresh);
+        return true;
     }
     bool ensureClass() {
         if(classRegistered) return true;
