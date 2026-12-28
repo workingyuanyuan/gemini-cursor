@@ -101,7 +101,7 @@ struct Surface {
         data.bmiHeader.biCompression = BI_RGB;
         bitmap = CreateDIBSection(dc, &data, DIB_RGB_COLORS, &pixels, nullptr, 0);
         if (!bitmap || !(original = SelectObject(dc, bitmap))) return false;
-        dirty = {};
+        dirty = {0, 0, extent, extent};
         side = extent;
         return true;
     }
@@ -414,7 +414,7 @@ struct Desktop::State {
         Pointer p = std::exchange(pending, Pointer{});
         p.x = float(pos.x);
         p.y = float(pos.y);
-        p.rawButtons = true;
+        p.rawButtons = rawRegistered;
         // Raw edges and these virtual keys both use physical buttons, including on swapped mice.
         p.left = GetAsyncKeyState(VK_LBUTTON) < 0;
         p.right = GetAsyncKeyState(VK_RBUTTON) < 0;

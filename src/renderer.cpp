@@ -3,6 +3,7 @@
 #include "resource.h"
 #include "whale.h"
 #include <d3d11.h>
+#include <dxgi1_3.h>
 #include <DirectXMath.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <utility>
 
 #pragma comment(lib,"d3d11.lib")
+#pragma comment(lib,"dxgi.lib")
 
 using namespace DirectX;
 using Microsoft::WRL::ComPtr;
@@ -115,41 +117,81 @@ void clearOutside(uint8_t* dst,size_t pitch,RECT prev,RECT curr) {
     }
 }
 
+int bucket128(int value) {
+    return std::min(4096, ((value + 127) / 128) * 128);
+}
+
 struct Target {
-    int w=0,h=0,ss=0;
+    int capW=0,capH=0;
+    int aaCapW=0,aaCapH=0;
+    int stagingW=0,stagingH=0;
     ComPtr<ID3D11RenderTargetView> albedo, output;
     ComPtr<ID3D11ShaderResourceView> pigment,depthRead;
     ComPtr<ID3D11DepthStencilView> depth;
     ComPtr<ID3D11Texture2D> result,staging;
     std::vector<uint8_t> bytes;
+    int bytesW=0,bytesH=0; // layout of bytes
     RECT dirty{};
-    void create(ID3D11Device* d,int width,int height,int samples) {
-        auto texture=[&](DXGI_FORMAT format,UINT bind,int scale=1) {
+    static bool outgrown(int haveW,int haveH,int w,int h,bool exact) {
+        return exact ? (haveW!=w || haveH!=h) : (haveW<w || haveH<h);
+    }
+    bool replacesAa(int w,int h,bool exact) const { return outgrown(aaCapW,aaCapH,w,h,exact); }
+    void ensureGpu(ID3D11Device* d,int reqW,int reqH,int reqAaW,int reqAaH,bool exact) {
+        auto texture=[&](int width,int height,DXGI_FORMAT format,UINT bind) {
             D3D11_TEXTURE2D_DESC desc{};
-            desc.Width=width*scale; desc.Height=height*scale;
+            desc.Width=UINT(width); desc.Height=UINT(height);
             desc.MipLevels=1; desc.ArraySize=1;
             desc.SampleDesc.Count=1; desc.Format=format; desc.BindFlags=bind;
-            if(!bind) { desc.Usage=D3D11_USAGE_STAGING; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ; }
             ComPtr<ID3D11Texture2D> out;
             check(d->CreateTexture2D(&desc,nullptr,&out),"Create target texture");
             return out;
         };
-        auto color=texture(DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,samples);
-        check(d->CreateRenderTargetView(color.Get(),nullptr,&albedo),"Pigment target");
-        check(d->CreateShaderResourceView(color.Get(),nullptr,&pigment),"Pigment texture");
-        auto z=texture(DXGI_FORMAT_R32_TYPELESS,D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE,samples);
-        D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
-        vd.Format=DXGI_FORMAT_D32_FLOAT; vd.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
-        check(d->CreateDepthStencilView(z.Get(),&vd,&depth),"Depth target");
-        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-        sd.Format=DXGI_FORMAT_R32_FLOAT; sd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels=1;
-        check(d->CreateShaderResourceView(z.Get(),&sd,&depthRead),"Depth texture");
-        result=texture(DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_RENDER_TARGET);
-        staging=texture(DXGI_FORMAT_B8G8R8A8_UNORM,0);
-        check(d->CreateRenderTargetView(result.Get(),nullptr,&output),"Output target");
-        bytes.clear();
-        dirty={};
-        w=width; h=height; ss=samples;
+        // Zero each capacity while its textures are missing, so a failed
+        // allocation is retried instead of leaving null views behind.
+        if(replacesAa(reqAaW,reqAaH,exact)) {
+            const int nw=exact ? reqAaW : std::max(aaCapW,reqAaW);
+            const int nh=exact ? reqAaH : std::max(aaCapH,reqAaH);
+            aaCapW=aaCapH=0;
+            albedo.Reset(); pigment.Reset(); depth.Reset(); depthRead.Reset();
+            auto color=texture(nw,nh,DXGI_FORMAT_B8G8R8A8_UNORM,
+                               D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE);
+            check(d->CreateRenderTargetView(color.Get(),nullptr,&albedo),"Pigment target");
+            check(d->CreateShaderResourceView(color.Get(),nullptr,&pigment),"Pigment texture");
+            auto z=texture(nw,nh,DXGI_FORMAT_R32_TYPELESS,
+                           D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE);
+            D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
+            vd.Format=DXGI_FORMAT_D32_FLOAT; vd.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+            check(d->CreateDepthStencilView(z.Get(),&vd,&depth),"Depth target");
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.Format=DXGI_FORMAT_R32_FLOAT; sd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels=1;
+            check(d->CreateShaderResourceView(z.Get(),&sd,&depthRead),"Depth texture");
+            aaCapW=nw; aaCapH=nh;
+        }
+        if(outgrown(capW,capH,reqW,reqH,exact)) {
+            const int nw=exact ? reqW : std::max(capW,reqW);
+            const int nh=exact ? reqH : std::max(capH,reqH);
+            capW=capH=0;
+            output.Reset(); result.Reset();
+            result=texture(nw,nh,DXGI_FORMAT_B8G8R8A8_UNORM,
+                           D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE);
+            check(d->CreateRenderTargetView(result.Get(),nullptr,&output),"Output target");
+            capW=nw; capH=nh;
+        }
+    }
+    void ensureStaging(ID3D11Device* d,int reqW,int reqH,bool exact) {
+        if(outgrown(stagingW,stagingH,reqW,reqH,exact)) {
+            const int nw=exact ? reqW : std::max(stagingW,reqW);
+            const int nh=exact ? reqH : std::max(stagingH,reqH);
+            stagingW=stagingH=0;
+            staging.Reset();
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=UINT(nw); desc.Height=UINT(nh);
+            desc.MipLevels=1; desc.ArraySize=1;
+            desc.SampleDesc.Count=1; desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.Usage=D3D11_USAGE_STAGING; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            check(d->CreateTexture2D(&desc,nullptr,&staging),"Create staging texture");
+            stagingW=nw; stagingH=nh;
+        }
     }
 };
 }
@@ -163,7 +205,7 @@ struct Renderer::Impl {
     ComPtr<ID3D11Buffer> constants;
     ComPtr<ID3D11RasterizerState> raster,rasterScissor;
     ComPtr<ID3D11SamplerState> depthSampler;
-    Target targets[3]; // independently sized desktop, workspace, thumbnails
+    Target targets[Renderer::TargetSlotCount]; // 0: desktop, 1: stage, 2: previews, 3: export
     struct Model {
         ComPtr<ID3D11Buffer> vertices,indices;
         int count=0, numIndices=0;
@@ -438,26 +480,49 @@ struct Renderer::Impl {
         scissor.bottom=std::clamp<LONG>(LONG(std::ceil(maxY)),scissor.top,shot.height);
     }
 
-    Target& prepareTarget(const Shot& shot,int& ss) {
+    int resolveSlot(const Shot& shot,int requested) const {
+        if(requested>=0 && requested<Renderer::TargetSlotCount) return requested;
+        if(shot.sticker) return Renderer::DesktopSlot;
+        return (shot.width<=300 && shot.height<=300) ? Renderer::StudioPreviewSlot : Renderer::ExportSlot;
+    }
+
+    Target& prepareTarget(const Shot& shot,int slot,int& ss) {
         if(!ready) throw std::runtime_error("Device unavailable");
         if(shot.width<=0 || shot.height<=0 || shot.width>4096 || shot.height>4096)
             throw std::runtime_error("Invalid render size");
-        auto& target=targets[shot.sticker?0:(shot.width>300?1:2)];
+        if(slot<0 || slot>=Renderer::TargetSlotCount)
+            throw std::runtime_error("Invalid target slot");
+        auto& target=targets[slot];
         ss=warp?(shot.width<=304?2:1):
                 (shot.width<=300?4:(shot.width<=960?3:2));
-        if(target.w!=shot.width || target.h!=shot.height || target.ss!=ss) {
-            if(whale) whale->releaseTargets();
-            target=Target{};
-            target.create(device.Get(),shot.width,shot.height,ss);
+        int reqW=shot.width, reqH=shot.height;
+        if(slot==Renderer::StudioStageSlot) {
+            reqW=bucket128(shot.width);
+            reqH=bucket128(shot.height);
+        } else if(slot==Renderer::StudioPreviewSlot) {
+            reqW=std::max(256,bucket128(shot.width));
+            reqH=std::max(256,bucket128(shot.height));
         }
+        const bool exact=isExact(slot);
+        // The whale wraps these textures. Drop its references before replacing them.
+        if(whale && target.replacesAa(reqW*ss,reqH*ss,exact)) whale->releaseTargets();
+        target.ensureGpu(device.Get(),reqW,reqH,reqW*ss,reqH*ss,exact);
         return target;
+    }
+
+    static bool isExact(int slot) {
+        return slot==Renderer::DesktopSlot || slot==Renderer::ExportSlot;
+    }
+    void prepareStaging(Target& target,const Shot& shot,int slot) {
+        const bool exact=isExact(slot);
+        target.ensureStaging(device.Get(),exact?shot.width:target.capW,exact?shot.height:target.capH,exact);
     }
 
     // Draw into target.result. Pixels outside the returned region are transparent.
     D3D11_RECT renderToResult(const Pose& pose,const Shot& shot,Target& target,int ss) {
         Frame frame{};
         Shot view=shot;
-        D3D11_RECT scissor{0,0,target.w,target.h};
+        D3D11_RECT scissor{0,0,shot.width,shot.height};
         // The kitten is as deep as it is wide. At high pitch the toes
         // project below the floor, so pull back smoothly as the camera tips.
         if(look==Look::Cat)
@@ -472,13 +537,14 @@ struct Renderer::Impl {
             poseFrame(pose,view,ss,frame,scissor);
         }
         frame.size.w=float(ss);
-        frame.invDims={1.f/float(target.w*ss),1.f/float(target.h*ss),0.f,0.f};
+        // Texel size of the pooled texture, which can be larger than this shot.
+        frame.invDims={1.f/float(target.aaCapW),1.f/float(target.aaCapH),0.f,0.f};
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
         ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
         ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
         ctx->RSSetState(raster.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        D3D11_VIEWPORT vp{0,0,float(target.w*ss),float(target.h*ss),0,1};
+        D3D11_VIEWPORT vp{0,0,float(shot.width*ss),float(shot.height*ss),0,1};
         ctx->RSSetViewports(1,&vp);
         const float clear[4]={};
         if(look!=Look::Whale) {
@@ -500,7 +566,7 @@ struct Renderer::Impl {
         if(hasWork) {
             ctx->IASetInputLayout(nullptr);
             ctx->OMSetRenderTargets(1,target.output.GetAddressOf(),nullptr);
-            vp.Width=float(target.w); vp.Height=float(target.h);
+            vp.Width=float(shot.width); vp.Height=float(shot.height);
             ctx->RSSetViewports(1,&vp);
             if(look!=Look::Whale) {
                 ctx->RSSetState(rasterScissor.Get());
@@ -553,15 +619,17 @@ struct Renderer::Impl {
         if(dirty) *dirty=curr;
     }
 
-    const uint8_t* render(const Pose& pose,const Shot& shot) {
+    const uint8_t* render(const Pose& pose,const Shot& shot,int requestedSlot) {
+        const int slot=resolveSlot(shot,requestedSlot);
         int ss=1;
-        auto& target=prepareTarget(shot,ss);
-        const size_t total=size_t(shot.width)*shot.height*4;
-        if(target.bytes.size()!=total) {
-            target.bytes.assign(total,0);
+        auto& target=prepareTarget(shot,slot,ss);
+        if(target.bytesW!=shot.width || target.bytesH!=shot.height) {
+            target.bytes.assign(size_t(shot.width)*shot.height*4,0);
+            target.bytesW=shot.width; target.bytesH=shot.height;
             target.dirty={};
         }
         const auto region=renderToResult(pose,shot,target,ss);
+        prepareStaging(target,shot,slot);
         readInto(target,region,shot,target.bytes.data(),size_t(shot.width)*4,&target.dirty);
         return target.bytes.data();
     }
@@ -570,15 +638,24 @@ struct Renderer::Impl {
         if(!dstPixels || dstPitch<size_t(shot.width)*4)
             throw std::runtime_error("Invalid output buffer");
         int ss=1;
-        auto& target=prepareTarget(shot,ss);
+        auto& target=prepareTarget(shot,Renderer::DesktopSlot,ss);
         const auto region=renderToResult(pose,shot,target,ss);
+        prepareStaging(target,shot,Renderer::DesktopSlot);
         readInto(target,region,shot,dstPixels,dstPitch,dirty);
+    }
+
+    // The caller reads this texture on the GPU before the slot is drawn again.
+    ID3D11Texture2D* renderSurface(const Pose& pose,const Shot& shot,int slot) {
+        int ss=1;
+        auto& target=prepareTarget(shot,slot,ss);
+        renderToResult(pose,shot,target,ss);
+        return target.result.Get();
     }
 
     bool exportSheet(const wchar_t* path,const Pose* poses,int count,int columns,const Shot& shot) {
         if(!path || !poses || count<1 || columns<1) return false;
         int ss=1;
-        auto& target=prepareTarget(shot,ss);
+        auto& target=prepareTarget(shot,Renderer::ExportSlot,ss);
         columns=std::min(columns,count);
         const int rows=(count+columns-1)/columns;
         const int outW=columns*shot.width, outH=rows*shot.height;
@@ -589,6 +666,7 @@ struct Renderer::Impl {
         };
         if(count==1) {
             renderToResult(poses[0],shot,target,ss);
+            prepareStaging(target,shot,Renderer::ExportSlot);
             ctx->CopyResource(target.staging.Get(),target.result.Get());
             D3D11_MAPPED_SUBRESOURCE mapped{};
             check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read export surface");
@@ -628,6 +706,7 @@ struct Renderer::Impl {
             ctx->Flush();
             return ok;
         }
+        prepareStaging(target,shot,Renderer::ExportSlot);
         PngWriter writer;
         if(!writer.open(path,outW,outH)) return false;
         const size_t tilePitch=size_t(shot.width)*4, bandPitch=size_t(outW)*4;
@@ -661,18 +740,18 @@ bool Renderer::init(HINSTANCE instance,bool forceSoftware) {
     auto look=self->look;
     self=std::make_unique<Impl>();
     self->look=look;
-    try { self->create(instance,useSoftware); retryAfter=0; return true; }
+    try { self->create(instance,useSoftware); ++generation; retryAfter=0; return true; }
     catch(const std::exception& e) {
         self->message.assign(e.what(),e.what()+std::strlen(e.what()));
         retryAfter=GetTickCount64()+1000;
         return false;
     }
 }
-const uint8_t* Renderer::draw(const Pose& pose,const Shot& view) {
+const uint8_t* Renderer::draw(const Pose& pose,const Shot& view,int slot) {
     // The studio can be the only active consumer after a display-driver reset.
     // Recover here so hiding the desktop pet cannot prevent recreation.
     if(!self->ready && (!module || GetTickCount64()<retryAfter || !init(module,useSoftware))) return nullptr;
-    try { return self->render(pose,view); }
+    try { return self->render(pose,view,slot); }
     catch(const std::exception& e) {
         self->message.assign(e.what(),e.what()+std::strlen(e.what()));
         if(self->device && FAILED(self->device->GetDeviceRemovedReason())) {
@@ -706,6 +785,28 @@ bool Renderer::drawInto(const Pose& pose,const Shot& view,uint8_t* dstPixels,siz
         return false;
     }
 }
+ID3D11Texture2D* Renderer::drawSurface(const Pose& pose,const Shot& view,int slot) {
+    if(!self->ready && (!module || GetTickCount64()<retryAfter || !init(module,useSoftware))) return nullptr;
+    try { return self->renderSurface(pose,view,slot); }
+    catch(const std::exception& e) {
+        self->message.assign(e.what(),e.what()+std::strlen(e.what()));
+        if(self->device && FAILED(self->device->GetDeviceRemovedReason())) {
+            self->ready=false;
+            retryAfter=GetTickCount64()+500;
+        }
+        return nullptr;
+    }
+}
+ID3D11Device* Renderer::d3dDevice() const { return self->ready ? self->device.Get() : nullptr; }
+ID3D11DeviceContext* Renderer::d3dContext() const { return self->ready ? self->ctx.Get() : nullptr; }
+uint64_t Renderer::deviceGeneration() const { return generation; }
+bool Renderer::recover() {
+    if(self->ready && self->device && SUCCEEDED(self->device->GetDeviceRemovedReason()))
+        return true;
+    self->ready=false;
+    if(!module || GetTickCount64()<retryAfter) return false;
+    return init(module,useSoftware);
+}
 const std::vector<JointPoint>& Renderer::joints() const {
     static const std::vector<JointPoint> none;
     return self->look==Look::Whale ? none : self->current().projected;
@@ -714,10 +815,23 @@ const std::wstring& Renderer::error() const { return self->message; }
 bool Renderer::software() const { return self->warp; }
 
 void Renderer::setLook(Look style) { self->look=style; }
+void Renderer::releaseExportTarget() {
+    if(self->whale) self->whale->releaseTargets();
+    self->targets[ExportSlot]=Target{};
+}
 void Renderer::releaseStudioTargets() {
     if(self->whale) self->whale->releaseTargets();
-    self->targets[1]=Target{};
-    self->targets[2]=Target{};
+    self->targets[StudioStageSlot]=Target{};
+    self->targets[StudioPreviewSlot]=Target{};
+    self->targets[ExportSlot]=Target{};
+    if(self->ctx) {
+        self->ctx->ClearState();
+        self->ctx->Flush();
+    }
+    if(self->device) {
+        ComPtr<IDXGIDevice3> dxgi;
+        if(SUCCEEDED(self->device.As(&dxgi))) dxgi->Trim();
+    }
 }
 
 

@@ -199,11 +199,10 @@ struct Settings {
                 prefs.height,int(prefs.look),int(prefs.sound),int(prefs.hideFullscreen));
         if(len<=0 || len>=int(sizeof(buf))) return;
         std::wstring tmp=directory+L"\\preferences.ini.tmp."+std::to_wstring(GetCurrentProcessId());
-        if(writeAll(tmp.c_str(),buf,static_cast<DWORD>(len))) {
-            if(MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)) return;
+        // Never write the settings in place: a full disk would erase them.
+        if(!writeAll(tmp.c_str(),buf,static_cast<DWORD>(len)) ||
+           !MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING))
             DeleteFileW(tmp.c_str());
-        }
-        writeAll(path.c_str(),buf,static_cast<DWORD>(len));
     }
 };
 
