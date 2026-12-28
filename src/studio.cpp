@@ -105,7 +105,7 @@ struct Studio::State {
     int hover=none,held=none,speedIndex=2,theme=0,focus=none;
     float phase=.13f,yaw=-8,pitch=4,zoom=1;
     bool inPlay=false,playing=true,showBones=false,tracking=false,tabMode=false;
-    bool modal=false, rightCapture=false;
+    bool modal=false, rightCapture=false, classRegistered=false;
     WPARAM carriedButtons=0;
     double tickAt=0,toastAt=0,lastSound=0,retryPaintAt=0;
     std::wstring toast;
@@ -622,20 +622,14 @@ struct Studio::State {
     bool exportFrames(const wchar_t* name, bool sheet, Look look, float angle, float tilt) {
         renderer->setLook(look);
         const int n=sheet?int(frameCount(selected)):1;
-        const int columns=std::min(n,10), rows=(n+columns-1)/columns;
+        const int columns=std::min(n,10);
         const int side=sheet?256:1200;
-        const int width=columns*side, height=rows*side;
-        std::vector<uint8_t> buffer(size_t(width)*height*4,0);
+        std::vector<Pose> poses(n);
         for(int i=0;i<n;i++) {
-            Pose p; p.clip=selected; p.phase=sheet?float(i)/n:phase;
-            const uint8_t* px=renderer->draw(p,{side,side,side*.82f,angle,tilt,false,true});
-            if(!px) return false;
-            for(int row=0;row<side;row++) {
-                size_t pos=(size_t(i/columns*side+row)*width+(i%columns)*side)*4;
-                std::memcpy(buffer.data()+pos,px+row*side*4,side*4);
-            }
+            poses[i].clip=selected;
+            poses[i].phase=sheet?float(i)/n:phase;
         }
-        return writePng(name,buffer.data(),width,height);
+        return renderer->exportSheet(name,poses.data(),n,columns,{side,side,side*.82f,angle,tilt,false,true});
     }
     void save(bool sheet) {
         wchar_t file[32768];
@@ -1098,8 +1092,24 @@ struct Studio::State {
         }
         return DefWindowProcW(hwnd,msg,wp,lp);
     }
+    bool ensureResources() {
+        return style.shapes || style.start();
+    }
+    bool ensureClass() {
+        if(classRegistered) return true;
+        WNDCLASSW wc{};
+        wc.style=CS_DBLCLKS|CS_HREDRAW|CS_VREDRAW;
+        wc.lpfnWndProc=State::dispatch;
+        wc.hIcon=icon; wc.hInstance=module; wc.lpszClassName=studioClass;
+        classRegistered=RegisterClassW(&wc)!=0 || GetLastError()==ERROR_CLASS_ALREADY_EXISTS;
+        return classRegistered;
+    }
     void reveal() {
         if(!hwnd) {
+            if(!ensureResources() || !ensureClass()) {
+                MessageBoxW(nullptr,L"無法啟動 Direct2D 工作室。",L"Gemini cursor",MB_ICONERROR);
+                return;
+            }
             POINT cursor{}; GetCursorPos(&cursor);
             MONITORINFO monitor{sizeof(monitor),{},{},0};
             GetMonitorInfoW(MonitorFromPoint(cursor,MONITOR_DEFAULTTONEAREST),&monitor);
@@ -1133,19 +1143,16 @@ bool Studio::init(HINSTANCE instance,HICON icon,Renderer& renderer,Preferences& 
     State& s=*state;
     s.module=instance; s.icon=icon; s.renderer=&renderer; s.prefs=&prefs;
     s.changed=std::move(changed);s.cue=std::move(sound);
-    if(!s.style.start()) return false;
-    WNDCLASSW wc{};
-    wc.style=CS_DBLCLKS|CS_HREDRAW|CS_VREDRAW;
-    wc.lpfnWndProc=State::dispatch;
-    wc.hIcon=icon; wc.hInstance=instance;wc.lpszClassName=studioClass;
-    return RegisterClassW(&wc)!=0;
+    return true;
 }
 void Studio::show() { state->reveal(); }
-void Studio::update() { state->syncLook(); state->invalidate(); }
+void Studio::update() { if(!state->hwnd) return; state->syncLook(); state->invalidate(); }
 HWND Studio::window() const { return state->hwnd; }
 void Studio::close() {
     if(state->hwnd) { DestroyWindow(state->hwnd);state->hwnd=nullptr; }
-    if(state->module) { UnregisterClassW(studioClass,state->module); state->module=nullptr; }
+    if(state->classRegistered && state->module) UnregisterClassW(studioClass,state->module);
+    state->classRegistered=false;
+    state->module=nullptr;
 }
 bool Studio::containsPointer() const {
     const auto w=state->hwnd;
@@ -1175,6 +1182,7 @@ bool Studio::snapshot(const wchar_t* filename,int mode,int clip,float time,int m
     s.yaw=s.defaultYaw(s.prefs->look);
     if(mode==10 || mode==11)
         return s.exportFrames(filename,mode==11,s.prefs->look,s.viewYaw(),s.viewPitch());
+    if(!s.ensureResources()) return false;
     s.measure(w,h,float(magnification));
     if(s.inPlay) {
         s.probe={s.W*.38f,s.H*.36f};

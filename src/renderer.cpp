@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "export.h"
 #include "resource.h"
 #include "whale.h"
 #include <d3d11.h>
@@ -134,6 +135,40 @@ struct Renderer::Impl {
     bool warp=false, ready=false;
     Look look=Look::Mist;
 
+    void createBuffer(UINT bytes,UINT bind,const void* data,ID3D11Buffer** b) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=bytes; desc.BindFlags=bind; desc.Usage=data?D3D11_USAGE_IMMUTABLE:D3D11_USAGE_DEFAULT;
+        D3D11_SUBRESOURCE_DATA d{data,0,0};
+        check(device->CreateBuffer(&desc,data?&d:nullptr,b),"Create geometry buffer");
+    }
+
+    Model& ensureModel() {
+        Model& asset=current();
+        if(asset.vertices) return asset;
+        Model loaded;
+        Blob model(resources,look==Look::Cat ? ID_CAT : ID_MODEL);
+        if(std::memcmp(model.take(4),"GMC2",4)!=0) throw std::runtime_error("Wrong model version");
+        const auto vertexCount=model.read<unsigned>();
+        loaded.numIndices=model.read<int>(); loaded.count=model.read<int>();
+        if(model.read<int>()!=clipCount || loaded.count>jointLimit || loaded.count<=0)
+            throw std::runtime_error("Rig mismatch");
+        createBuffer(vertexCount*40,D3D11_BIND_VERTEX_BUFFER,model.take(size_t(vertexCount)*40),&loaded.vertices);
+        createBuffer(loaded.numIndices*4,D3D11_BIND_INDEX_BUFFER,model.take(size_t(loaded.numIndices)*4),&loaded.indices);
+        for(int i=0;i<loaded.count;i++) {
+            loaded.bones[i]=model.read<Joint>();
+            if(loaded.bones[i].parent>=i) throw std::runtime_error("Invalid joint order");
+            loaded.projected.push_back({loaded.bones[i].parent,0,0,0,loaded.bones[i].name});
+        }
+        for(int i=0;i<clipCount;i++) {
+            unsigned frames=model.read<unsigned>();
+            if(frames<2 || fabsf(model.read<float>()-clips[i].seconds)>.001f)
+                throw std::runtime_error("Animation length mismatch");
+            loaded.tracks[i]={frames,reinterpret_cast<const Sample*>(model.take(size_t(loaded.count)*frames*sizeof(Sample)))};
+        }
+        asset=std::move(loaded);
+        return asset;
+    }
+
     void create(HINSTANCE module,bool forceSoftware) {
         resources=module;
         const UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -161,43 +196,13 @@ struct Renderer::Impl {
         D3D11_RASTERIZER_DESC state{};
         state.FillMode=D3D11_FILL_SOLID; state.CullMode=D3D11_CULL_NONE; state.DepthClipEnable=TRUE;
         check(device->CreateRasterizerState(&state,&raster),"Rasterizer");
-        auto buffer=[&](UINT bytes,UINT bind,const void* data,ID3D11Buffer** b) {
-            D3D11_BUFFER_DESC desc{};
-            desc.ByteWidth=bytes; desc.BindFlags=bind; desc.Usage=data?D3D11_USAGE_IMMUTABLE:D3D11_USAGE_DEFAULT;
-            D3D11_SUBRESOURCE_DATA d{data,0,0};
-            check(device->CreateBuffer(&desc,data?&d:nullptr,b),"Create geometry buffer");
-        };
-        buffer(sizeof(Frame),D3D11_BIND_CONSTANT_BUFFER,nullptr,&constants);
-        auto load=[&](Model& asset,int id) {
-            auto& [vertices,indices,count,numIndices,bones,tracks,projected]=asset;
-            Blob model(module,id);
-            if(std::memcmp(model.take(4),"GMC2",4)!=0) throw std::runtime_error("Wrong model version");
-            const auto vertexCount=model.read<unsigned>();
-            numIndices=model.read<int>(); count=model.read<int>();
-            if(model.read<int>()!=clipCount || count>jointLimit || count<=0) throw std::runtime_error("Rig mismatch");
-            buffer(vertexCount*40,D3D11_BIND_VERTEX_BUFFER,model.take(size_t(vertexCount)*40),&vertices);
-            buffer(numIndices*4,D3D11_BIND_INDEX_BUFFER,model.take(size_t(numIndices)*4),&indices);
-            projected.clear();
-            for(int i=0;i<count;i++) {
-                bones[i]=model.read<Joint>();
-                if (bones[i].parent>=i) throw std::runtime_error("Invalid joint order");
-                projected.push_back({bones[i].parent,0,0,0,bones[i].name});
-            }
-            for(int i=0;i<clipCount;i++) {
-                unsigned frames=model.read<unsigned>();
-                if(frames<2 || fabsf(model.read<float>()-clips[i].seconds)>.001f)
-                    throw std::runtime_error("Animation length mismatch");
-                tracks[i]={frames,reinterpret_cast<const Sample*>(model.take(size_t(count)*frames*sizeof(Sample)))};
-            }
-        };
-        load(human,ID_MODEL);
-        load(cat,ID_CAT);
+        createBuffer(sizeof(Frame),D3D11_BIND_CONSTANT_BUFFER,nullptr,&constants);
         message.clear();
         ready=true;
     }
 
     void poseFrame(const Pose& pose, const Shot& shot, Frame& frame) {
-        auto& [vertices,indices,count,numIndices,bones,tracks,projected]=current();
+        auto& [vertices,indices,count,numIndices,bones,tracks,projected]=ensureModel();
         const bool kitten=look==Look::Cat;
         XMMATRIX absolute[jointLimit];
         const float pixels=shot.size/820.f;
@@ -272,7 +277,7 @@ struct Renderer::Impl {
         }
     }
 
-    const uint8_t* render(const Pose& pose,const Shot& shot) {
+    Target& prepareTarget(const Shot& shot) {
         if(!ready) throw std::runtime_error("Device unavailable");
         if(shot.width<=0 || shot.height<=0 || shot.width>4096 || shot.height>4096)
             throw std::runtime_error("Invalid render size");
@@ -283,6 +288,11 @@ struct Renderer::Impl {
             target=Target{};
             target.create(device.Get(),shot.width,shot.height,ss);
         }
+        return target;
+    }
+
+    void renderToResult(const Pose& pose,const Shot& shot,Target& target) {
+        const int ss=target.ss;
         Frame frame{};
         Shot view=shot;
         // The kitten is as deep as it is wide. At high pitch the toes
@@ -311,7 +321,7 @@ struct Renderer::Impl {
             ctx->ClearRenderTargetView(target.albedo.Get(),clear);
             ctx->ClearDepthStencilView(target.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
             ctx->OMSetRenderTargets(1,target.albedo.GetAddressOf(),target.depth.Get());
-            auto& model=current();
+            auto& model=ensureModel();
             const UINT stride=40,offset=0;
             ctx->IASetInputLayout(layout.Get());
             ctx->IASetVertexBuffers(0,1,model.vertices.GetAddressOf(),&stride,&offset);
@@ -333,6 +343,11 @@ struct Renderer::Impl {
         ID3D11ShaderResourceView* none[2]={};
         ctx->PSSetShaderResources(0,2,none);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    }
+
+    const uint8_t* render(const Pose& pose,const Shot& shot) {
+        auto& target=prepareTarget(shot);
+        renderToResult(pose,shot,target);
         ctx->CopyResource(target.staging.Get(),target.result.Get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
         check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read skin surface");
@@ -341,6 +356,82 @@ struct Renderer::Impl {
             std::memcpy(&target.bytes[i*pitch],static_cast<const uint8_t*>(mapped.pData)+i*mapped.RowPitch,pitch);
         ctx->Unmap(target.staging.Get(),0);
         return target.bytes.data();
+    }
+
+    bool exportSheet(const wchar_t* path,const Pose* poses,int count,int columns,const Shot& shot) {
+        if(!path || !poses || count<1 || columns<1) return false;
+        auto& target=prepareTarget(shot);
+        columns=std::min(columns,count);
+        const int rows=(count+columns-1)/columns;
+        const int outW=columns*shot.width, outH=rows*shot.height;
+        struct UnmapGuard {
+            ID3D11DeviceContext* ctx;
+            ID3D11Resource* res;
+            ~UnmapGuard() { if(res) ctx->Unmap(res,0); }
+        };
+        if(count==1) {
+            renderToResult(poses[0],shot,target);
+            ctx->CopyResource(target.staging.Get(),target.result.Get());
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read export surface");
+            UnmapGuard unmap{ctx.Get(),target.staging.Get()};
+            return writePng(path,static_cast<const uint8_t*>(mapped.pData),outW,outH,int(mapped.RowPitch));
+        }
+        if(!warp && outW<=16384 && outH<=16384) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=static_cast<UINT>(outW); desc.Height=static_cast<UINT>(outH);
+            desc.MipLevels=1; desc.ArraySize=1; desc.SampleDesc.Count=1;
+            desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.Usage=D3D11_USAGE_STAGING; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> atlas;
+            check(device->CreateTexture2D(&desc,nullptr,&atlas),"Create export atlas");
+            for(int i=0;i<count;++i) {
+                renderToResult(poses[i],shot,target);
+                ctx->CopySubresourceRegion(atlas.Get(),0,
+                    static_cast<UINT>((i%columns)*shot.width),
+                    static_cast<UINT>((i/columns)*shot.height),0,target.result.Get(),0,nullptr);
+            }
+            if(count<columns*rows) {
+                const float zero[4]={};
+                ctx->ClearRenderTargetView(target.output.Get(),zero);
+                for(int i=count;i<columns*rows;++i)
+                    ctx->CopySubresourceRegion(atlas.Get(),0,
+                        static_cast<UINT>((i%columns)*shot.width),
+                        static_cast<UINT>((i/columns)*shot.height),0,target.result.Get(),0,nullptr);
+            }
+            bool ok=false;
+            {
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                check(ctx->Map(atlas.Get(),0,D3D11_MAP_READ,0,&mapped),"Read export atlas");
+                UnmapGuard unmap{ctx.Get(),atlas.Get()};
+                ok=writePng(path,static_cast<const uint8_t*>(mapped.pData),outW,outH,int(mapped.RowPitch));
+            }
+            atlas.Reset();
+            ctx->Flush();
+            return ok;
+        }
+        PngWriter writer;
+        if(!writer.open(path,outW,outH)) return false;
+        const size_t tilePitch=size_t(shot.width)*4, bandPitch=size_t(outW)*4;
+        std::vector<uint8_t> band(bandPitch*size_t(shot.height));
+        for(int r=0;r<rows;++r) {
+            if((r+1)*columns>count) std::memset(band.data(),0,band.size());
+            for(int c=0;c<columns;++c) {
+                const int i=r*columns+c;
+                if(i>=count) break;
+                renderToResult(poses[i],shot,target);
+                ctx->CopyResource(target.staging.Get(),target.result.Get());
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                check(ctx->Map(target.staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read export tile");
+                UnmapGuard unmap{ctx.Get(),target.staging.Get()};
+                const auto* src=static_cast<const uint8_t*>(mapped.pData);
+                for(int y=0;y<shot.height;++y)
+                    std::memcpy(band.data()+size_t(y)*bandPitch+size_t(c)*tilePitch,
+                                src+size_t(y)*mapped.RowPitch,tilePitch);
+            }
+            if(!writer.writeRows(band.data(),shot.height,int(bandPitch))) return false;
+        }
+        return writer.finish();
     }
 };
 
@@ -371,6 +462,18 @@ const uint8_t* Renderer::draw(const Pose& pose,const Shot& view) {
             retryAfter=GetTickCount64()+500;
         }
         return nullptr;
+    }
+}
+bool Renderer::exportSheet(const wchar_t* path,const Pose* poses,int count,int columns,const Shot& view) {
+    if(!self->ready && (!module || GetTickCount64()<retryAfter || !init(module,useSoftware))) return false;
+    try { return self->exportSheet(path,poses,count,columns,view); }
+    catch(const std::exception& e) {
+        self->message.assign(e.what(),e.what()+std::strlen(e.what()));
+        if(self->device && FAILED(self->device->GetDeviceRemovedReason())) {
+            self->ready=false;
+            retryAfter=GetTickCount64()+500;
+        }
+        return false;
     }
 }
 const std::vector<JointPoint>& Renderer::joints() const {

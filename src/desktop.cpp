@@ -285,7 +285,11 @@ struct Desktop::State {
 
     void tick() {
         const double now = seconds();
-        if (!trayAdded && now >= nextTray) addTray();
+        struct TrayGuard {
+            State* self;
+            double now;
+            ~TrayGuard() { if (!self->trayAdded && now >= self->nextTray) self->addTray(); }
+        } trayGuard{this, now};
         if (!prefs->visible || locked) return pause(1000);
         POINT pos{};
         if (!GetCursorPos(&pos)) return pause(220);
@@ -441,7 +445,7 @@ bool Desktop::start(HINSTANCE instance, HICON icon, Preferences& prefs, DesktopS
     tray.uCallbackMessage = trayMessage;
     tray.hIcon = icon;
     wcscpy_s(tray.szTip, L"Gemini cursor\n按兩下開啟動作工作室，按右鍵設定");
-    state->addTray();
+    state->tick();
     return true;
 }
 
