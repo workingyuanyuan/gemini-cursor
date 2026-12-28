@@ -81,7 +81,7 @@ enum class Face { Proud, Happy, Curious, Dizzy };
 struct Action {
     float bob=0, tilt=0, lift=0, nod=0, turn=0, step=0, jump=0;
     float hair=0, tail=0, ears=0, curl=0, skirt=0;
-    float blink=0, wink=0, mouth=0, roll=0, delight=0;
+    float blink=0, wink=0, mouth=0, roll=0;
     Face face=Face::Proud;
     Arm left,right;
 };
@@ -109,21 +109,8 @@ Action sample(Clip clip,float t,const Pose& pose) {
     }
     switch(clip) {
     case Clip::Idle:
-        a.blink=pulse(t,.79f,.81f,.82f,.84f);
+        a.blink=pulse(t,.305f,.321f,.339f,.357f)+pulse(t,.79f,.81f,.82f,.84f);
         a.tail+=3*sinf(w*3)*pulse(t,.05f,.22f,.43f,.63f);
-        if(pose.sunny) {
-            // A little laugh. The cheeks lead the head, then the hands and curl settle.
-            a.delight=pulse(t,.025f,.12f,.18f,.37f);
-            const float tip=pulse(t,.05f,.16f,.21f,.43f);
-            a.blink+=pulse(t,.19f,.22f,.275f,.32f);
-            a.nod-=4.6f*tip;
-            a.lift-=14*tip;
-            a.ears+=7*a.delight;
-            a.curl+=9*pulse(t,.09f,.2f,.22f,.45f);
-            a.mouth=.66f+.09f*s+.31f*a.delight;
-            a.left.reach({50,62},{-10,2},pulse(t,.05f,.125f,.18f,.34f));
-            a.right.reach({47,69},{-13,17},pulse(t,.08f,.16f,.21f,.38f));
-        } else a.blink+=pulse(t,.305f,.321f,.339f,.357f);
         break;
     case Clip::Walk: case Clip::Run: {
         bool run=clip==Clip::Run;
@@ -247,8 +234,7 @@ Action motion(const Pose& pose) {
     Action a=sample(pose.previous,pose.previousPhase,pose);
     for(auto p:{&Action::bob,&Action::tilt,&Action::lift,&Action::nod,&Action::turn,
                 &Action::step,&Action::jump,&Action::hair,&Action::tail,&Action::ears,
-                &Action::curl,&Action::skirt,&Action::blink,&Action::wink,&Action::mouth,
-                &Action::delight}) {
+                &Action::curl,&Action::skirt,&Action::blink,&Action::wink,&Action::mouth}) {
         b.*p=mix(a.*p,b.*p,k);
     }
     for(auto p:{&Action::left,&Action::right}) {
@@ -316,7 +302,6 @@ struct Whale::Cache {
     Geom browCover[2], forehead[2], hairline[2], brow, roundWhite, roundLash, irisLight;
     Geom iris, lashFold, lowerLid, smile, tongue, tooth, gem, fist, fistShadow;
     ComPtr<ID2D1LinearGradientBrush> fringeShade, irisShade, lashShade, eyeShade, lipShade;
-    ComPtr<ID2D1RadialGradientBrush> blush;
     Geom profileSkin, profileBrow, quarterSkin, quarterBrow, farSkin, farBrow;
     Geom glintStar, waitQ, sleepZ;
     Geom sitTailBase, sitTailLayer, sitBodyLayer;
@@ -408,11 +393,6 @@ struct Whale::Cache {
         ramp(518,610,{{0,D::ColorF(0x191932)},{1,D::ColorF(0x50252a)}},lashShade);
         ramp(537,596,{{0,D::ColorF(0xc9bfd5)},{.6f,D::ColorF(0xfffcff)},{1,D::ColorF(0xfffafa)}},eyeShade);
         ramp(663,720,{{0,D::ColorF(0xf68b7f)},{1,D::ColorF(0xffb5ab)}},lipShade);
-        const D2D1_GRADIENT_STOP cheek[]={{0,D::ColorF(0xff8782,.42f)},{1,D::ColorF(0xff8782,0.f)}};
-        ComPtr<ID2D1GradientStopCollection> cheekStops;
-        check(dc->CreateGradientStopCollection(cheek,2,&cheekStops),"Whale blush stops");
-        check(dc->CreateRadialGradientBrush(D::RadialGradientBrushProperties({444,663},{0,0},71,32),
-                                            cheekStops.Get(),&blush),"Whale blush");
 
         auto closed=[&](Path segs) { return buildPath(factory,segs,true); };
         auto open=[&](Path segs) { return buildPath(factory,segs,false); };
@@ -551,26 +531,27 @@ struct Whale::Cache {
         forehead[1]=closed({{412,536},{450,490,472,455,489,416},{490,463,506,506,524,536}});
         hairline[0]=open({{407,536},{474,417},{474,456,484,497,504,536}});
         hairline[1]=open({{412,536},{450,490,472,455,489,416},{490,463,506,506,524,536}});
-        brow=closed({{402,482},{427,449,463,437,494,454},{458,446,435,459,402,482}});
-        roundWhite=closed({{405,602},{410,545,490,515,527,574},
-                           {547,611,530,641,490,644},{444,653,411,635,405,602}});
-        lashFold=open({{456,519},{480,513,501,526,509,539}});
-        roundLash=closed({{386,580},{397,582,402,570,411,562},{403,558,402,554,400,547},
-                          {415,558,418,547,429,544},{425,540,424,536,423,531},
-                          {432,539,440,535,450,533},{488,525,520,548,532,580},
-                          {502,529,422,543,410,599},{408,608,411,618,417,626},
-                          {398,614,402,596,398,591},{391,587,389,585,386,580}});
-        // A cheek pushes the outer corner higher than the inner corner.
-        lowerLid=closed({{407,639},{452,628,496,639,537,649},{542,667},
-                          {502,673,430,672,407,639}});
+        brow=closed({{408,475},{434,446,464,436,492,449},{463,441,436,454,408,475}});
+        roundWhite=closed({{404,599},{414,548,480,506,526,568},
+                           {549,612,531,638,495,642},{445,654,420,639,404,599}});
+        lashFold=open({{465,511},{481,511,497,519,506,530}});
+        roundLash=closed({{381,585},{395,583,397,571,411,556},{406,554,402,551,401,546},
+                          {411,550,416,545,425,539},{421,536,419,531,419,527},
+                          {428,534,435,528,450,525},{488,519,518,546,531,573},
+                          {494,519,420,538,408,601},{408,610,411,618,414,625},
+                          {398,613,400,597,381,585}});
+        // The lower lid gently cuts into the iris. A complete outlined oval
+        // here looks like a staring eye at desktop size.
+        lowerLid=closed({{415,635},{441,654,504,645,531,629},{540,660},
+                          {500,675,457,663,415,635}});
         iris=closed({{-45,4},{-46,-27,-26,-52,-3,-53},{24,-55,45,-29,45,4},
                      {45,39,27,51,-2,51},{-32,51,-45,34,-45,4}});
         irisLight=closed({{-40,17},{-21,-11,28,-9,40,22},{30,57,-33,59,-40,17}});
-        smile=closed({{556,657},{573,664,609,662,631,654},
-                      {630,682,621,709,596,710},{571,710,558,684,556,657}});
-        tongue=closed({{564,681},{579,667,610,665,625,678},{622,696,611,708,596,708},
-                       {581,708,570,696,564,681}});
-        tooth=closed({{609,661},{615,672,619,669,621,658}});
+        smile=closed({{562,664},{573,663,580,656,592,656},{604,656,611,660,621,656},
+                      {637,680,623,717,597,718},{574,720,556,692,562,664}});
+        tongue=closed({{565,685},{577,667,606,659,624,675},{627,695,616,716,596,717},
+                       {581,718,570,703,565,685}});
+        tooth=closed({{608,660},{611,667,615,666,617,660}});
         gem=closed({{593,788},{610,805},{593,822},{576,805}});
         profileSkin=closed({{946,293},{970,257},{987,247},{1000,286}});
         profileBrow=open({{961,272},{973,260,983,259,994,264}});
@@ -855,7 +836,7 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 stroke(cache.closedCrease,3,BClosedCrease);
             }
         }
-        void sunnyEye(const Matrix& face,bool right,float blink,Face mood,float gx,float gy,float delight=0) {
+        void sunnyEye(const Matrix& face,bool right,float blink,Face mood,float gx,float gy) {
             auto m=right?Matrix::Scale(-1,1)*move(1183,-6)*face:face;
             transform(m);
             // Remove the original sloping brow across both the skin and bangs.
@@ -865,14 +846,9 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             fill(right?cache.rightLid:cache.leftLid,brush(BSkin));
             transform(m);
             stroke(cache.hairline[right],4,BInk);
-            auto blush=[&] {
-                transform(move(0,-6*delight)*m);
-                dc->FillEllipse({{444,663},71,32},cache.blush.Get());
-            };
-            transform(move(right?16.f:0.f,(right?-9.f:-4.f)*delight)*m);
+            transform(move(right?16.f:0.f,0)*m);
             fill(cache.brow,brush(BBrow));
             if(mood==Face::Dizzy || blink>=.73f) {
-                blush();
                 transform(move(466,600)*m);
                 if(mood==Face::Dizzy) stroke(cache.dizzySpiral,15,BDizzy);
                 else {
@@ -887,26 +863,24 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             // Converge slightly at rest, then track together. Keep the catchlights
             // on the same side of both eyes even though the lashes are mirrored.
             const float light=right?-1.f:1.f;
-            auto iris=move(477+light*gx*11,595+gy*5-2*delight)*lid;
+            auto iris=move(474+light*gx*11,596+gy*5)*lid;
             transform(iris);
             shape(cache.iris,cache.irisShade.Get(),3,BIris);
             fill(cache.irisLight,brush(BGlaze));
-            dot(3,27,21,15,BGlaze);
-            dot(3,1,14,17,BPupil);
-            dot(-19*light,-23,13,13,BWhite);
-            dot(6*light,-30,4,4,BWhite);
-            dot(27*light,15,4,4,BSpark);
-            transform(move(0,-8*delight)*lid);
-            fill(cache.lowerLid,brush(BSkin));
-            blush();
+            dot(3,35,18,13,BGlaze);
+            dot(3,-2,11,14,BPupil);
+            dot(-19*light,-30,12,12,BWhite);
+            dot(4*light,-36,3.5f,3.5f,BWhite);
+            dot(27*light,17,2.5f,2.5f,BSpark);
             transform(lid);
+            fill(cache.lowerLid,brush(BSkin));
             fill(cache.roundLash,cache.lashShade.Get());
             stroke(cache.lashFold,3,BClosedCrease);
         }
-        void sunnySmile(const Matrix& face,float amount,float delight=0) {
+        void sunnySmile(const Matrix& face,float amount) {
             transform(face);
             dot(596,662,48,16,BSkin);
-            transform(scale(1+.13f*delight,amount,595,657)*face);
+            transform(scale(1,amount,595,657)*face);
             fill(cache.smile,brush(BMouthOuter));
             fill(cache.tongue,cache.lipShade.Get());
             fill(cache.tooth,brush(BWhite));
@@ -934,8 +908,8 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
             float gx=pose.gazeX,gy=pose.gazeY;
             if(a.face==Face::Curious) { gx=-.9f;gy=-.9f; }
             if(pose.sunny) {
-                sunnyEye(face,false,a.blink,a.face,gx,gy,a.delight);
-                sunnyEye(face,true,std::max(a.blink,a.wink),a.face,gx,gy,a.delight);
+                sunnyEye(face,false,a.blink,a.face,gx,gy);
+                sunnyEye(face,true,std::max(a.blink,a.wink),a.face,gx,gy);
             } else {
                 eye(face,false,a.blink,a.face,gx,gy);
                 eye(face,true,std::max(a.wink,a.blink),a.wink>.5f?Face::Happy:a.face,gx,gy);
@@ -948,7 +922,7 @@ void Whale::Cache::drawActor(ID2D1DeviceContext* dc,ID2D1Factory* factory,ID2D1B
                 dot(596,682,28*a.mouth+5,32*a.mouth+4,BMouthMid);
                 dot(596,685+11*a.mouth,20*a.mouth+6,14*a.mouth+4,BMouthLo);
             } else if(pose.sunny) {
-                sunnySmile(face,a.mouth,a.delight);
+                sunnySmile(face,a.mouth);
             } else {
                 transform(scale(.82f+.18f*a.mouth,a.mouth,595,657)*face);
                 shape(cache.mouthOuter,brush(BMouthOuter),5,BLip);
