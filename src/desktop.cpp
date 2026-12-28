@@ -8,7 +8,6 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <utility>
 
 #pragma comment(lib, "user32")
@@ -71,6 +70,7 @@ struct Surface {
     HBITMAP bitmap = nullptr;
     HGDIOBJ original = nullptr;
     void* pixels = nullptr;
+    RECT dirty{};
     int side = 0;
 
     void clear() {
@@ -80,6 +80,8 @@ struct Surface {
         original = nullptr;
         bitmap = nullptr;
         dc = nullptr;
+        pixels = nullptr;
+        dirty = {};
         side = 0;
     }
 
@@ -99,12 +101,12 @@ struct Surface {
         data.bmiHeader.biCompression = BI_RGB;
         bitmap = CreateDIBSection(dc, &data, DIB_RGB_COLORS, &pixels, nullptr, 0);
         if (!bitmap || !(original = SelectObject(dc, bitmap))) return false;
+        dirty = {};
         side = extent;
         return true;
     }
 
-    bool present(HWND window, const Companion& pet, const uint8_t* frame) {
-        std::memcpy(pixels, frame, size_t(side) * side * 4);
+    bool present(HWND window, const Companion& pet) {
         POINT dest{std::lround(pet.x) - side / 2, std::lround(pet.y) - side / 2};
         POINT src{};
         SIZE size{side, side};
@@ -472,8 +474,8 @@ struct Desktop::State {
                 fullySkipped = true;
             }
         } else {
-            const auto* frame = service.draw(pet, side, height, bounds);
-            if (!frame || !surface.present(hwnd, pet, frame)) return pause(500);
+            if (!service.draw(pet, side, height, bounds, static_cast<uint8_t*>(surface.pixels), surface.dirty) ||
+                !surface.present(hwnd, pet)) return pause(500);
             hasRendered = true;
             lastRenderedLook = prefs->look;
             lastRenderedSide = side;

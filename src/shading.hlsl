@@ -1,12 +1,12 @@
 // All colour in this shader uses display space. Convert to premultiplied
 // BGRA only after ink, highlights and antialiasing have been resolved.
 cbuffer Frame : register(b0) {
-    row_major float4x4 skin[64];
-    row_major float4x4 camera;
+    row_major float3x4 skin[64]; // pre-multiplied transposed (invBind * absolute * camera)
     float4 size;       // output width, height, standing height, super-sampling
     float4 playback;   // clip id, phase, shadow y, shadow weight
     float4 feature;    // face in px, hand in px
     float4 options;    // edge treatment, effects, horizontal shadow centre, style
+    float4 invDims;    // 1/(w*ss), 1/(h*ss), 0, 0
 };
 struct Vertex {
     float3 position : POSITION;
@@ -19,23 +19,41 @@ struct Vertex {
 struct Fragment {
     float4 position:SV_POSITION;
     float3 normal:NORMAL;
-    float3 world:TEXCOORD0;
-    float3 rest:TEXCOORD1;
+    float3 rest:TEXCOORD0;
     float4 rgba:COLOR0;
-    float2 ambient:TEXCOORD2;
+    float2 ambient:TEXCOORD1;
 };
 Fragment skinVertex(Vertex v) {
-    float4x4 m=skin[v.joints.x]*v.weights.x+skin[v.joints.y]*v.weights.y+
+    float3x4 m=skin[v.joints.x]*v.weights.x+skin[v.joints.y]*v.weights.y+
                skin[v.joints.z]*v.weights.z+skin[v.joints.w]*v.weights.w;
-    float4 p=mul(mul(float4(v.position,1),m),camera);
+    float3 p=mul(m,float4(v.position,1));
     Fragment f;
     f.position=float4(p.x*2*size.z/(820*size.x),p.y*2*size.z/(820*size.y),.50-p.z/2300,1);
-    f.normal=mul(mul(float4(v.normal,0),m),camera).xyz;
-    f.world=p.xyz;
+    f.normal=mul(m,float4(v.normal,0));
     f.rest=v.position;
     if((size.z<102 && v.shade.z>.8) || (size.z<84 && v.shade.z>.4)) f.position=float4(-3,-3,2,1);
     f.rgba=v.rgba;
     f.ambient=v.shade.xy;
+    return f;
+}
+
+struct CatVertex {
+    float3 position : POSITION;
+    float4 rgba : COLOR;
+    uint4 joints : BLENDINDICES;
+    float4 weights : BLENDWEIGHT;
+};
+struct CatFragment {
+    float4 position:SV_POSITION;
+    float3 color:COLOR0;
+};
+CatFragment skinVertexCat(CatVertex v) {
+    float3x4 m=skin[v.joints.x]*v.weights.x+skin[v.joints.y]*v.weights.y+
+               skin[v.joints.z]*v.weights.z+skin[v.joints.w]*v.weights.w;
+    float3 p=mul(m,float4(v.position,1));
+    CatFragment f;
+    f.position=float4(p.x*2*size.z/(820*size.x),p.y*2*size.z/(820*size.y),.50-p.z/2300,1);
+    f.color=v.rgba.rgb;
     return f;
 }
 
@@ -154,8 +172,11 @@ float4 paintSurface(Fragment f,int style,float height) {
 }
 
 float4 pigment(Fragment f) : SV_Target {
-    if(options.w==4) return float4(f.rgba.rgb,1);
     return paintSurface(f,(int)options.w,size.z);
+}
+
+float4 pigmentCat(CatFragment f) : SV_Target {
+    return float4(f.color,1);
 }
 
 float4 canvasVertex(uint id:SV_VERTEXID) : SV_POSITION {
@@ -164,10 +185,10 @@ float4 canvasVertex(uint id:SV_VERTEXID) : SV_POSITION {
 }
 Texture2D<float4> pigmentMap : register(t0);
 Texture2D<float> depthMap : register(t1);
+SamplerState depthSampler : register(s0);
 
 float depthAt(int2 p) {
-    if (any(p<0) || any(p>=int2(size.xy*size.w))) return 1;
-    return depthMap.Load(int3(p,0));
+    return depthMap.SampleLevel(depthSampler,(float2(p)+.5)*invDims.xy,0);
 }
 
 float ringCoverage(int2 p,int radius) {
@@ -178,13 +199,17 @@ float ringCoverage(int2 p,int radius) {
     return dot(1-step(.9999,axial),1)+dot(1-step(.9999,oblique),1);
 }
 
+float4 applyShadow(float4 c,float2 xy) {
+    float2 uv=(xy-float2(options.z,playback.z))/size.z;
+    float shadow=exp(-dot(uv*float2(6.,37.),uv*float2(6.,37.)))*.21*playback.w;
+    return c+float4(.20,.095,.43,1)*shadow*(1-c.a);
+}
+
 // Direct2D has already composited these layers in premultiplied display space.
 // Add a narrow white keyline behind the desktop sprite only, before resolving.
-float4 decal(int2 p) {
+float4 decal(int2 p,int r,int d) {
     float4 pixel=pigmentMap.Load(int3(p,0));
     if(options.x>.5 && pixel.a<1) {
-        int r=max(1,(int)round((.008*size.z+.5)*size.w));
-        int d=max(1,(int)round(r*.707));
         int2 a=int2(r,0),b=int2(0,r),c=int2(d,d),e=int2(d,-d);
         float4 pos=float4(pigmentMap.Load(int3(p+a,0)).a,pigmentMap.Load(int3(p+b,0)).a,
                           pigmentMap.Load(int3(p+c,0)).a,pigmentMap.Load(int3(p+e,0)).a);
@@ -196,29 +221,14 @@ float4 decal(int2 p) {
     return pixel;
 }
 
-float4 ink(int2 p) {
+float4 inkHuman(int2 p,int style,int width) {
     float z=depthAt(p);
-    int style=(int)options.w;
-    float scale=style==0?.00145:style==1?.0008:style==2?.0020:.0045;
-    int width=clamp((int)round((scale*size.z+.225)*size.w),1,12);
     float4 nearZ=float4(depthAt(p+int2(width,0)),depthAt(p-int2(width,0)),
                         depthAt(p+int2(0,width)),depthAt(p-int2(0,width)));
     float back=max(max(nearZ.x,nearZ.y),max(nearZ.z,nearZ.w));
     float front=min(min(nearZ.x,nearZ.y),min(nearZ.z,nearZ.w));
     float4 result=0;
-    if(style==4) {
-        // The flat cat needs only the white outer silhouette.
-        if(z<.9999) result=float4(pigmentMap.Load(int3(p,0)).rgb,1);
-        else {
-            int radius=max(1,(int)round((.024*size.z+.18)*size.w));
-            int a=(int)round(.924*radius),b=(int)round(.383*radius);
-            float4 offAxis=float4(depthAt(p+int2(a,b)),depthAt(p+int2(-a,b)),
-                                  depthAt(p+int2(b,-a)),depthAt(p+int2(-b,-a)));
-            float4 opposite=float4(depthAt(p-int2(a,b)),depthAt(p-int2(-a,b)),
-                                   depthAt(p-int2(b,-a)),depthAt(p-int2(-b,-a)));
-            result=saturate(ringCoverage(p,radius)+dot(1-step(.9999,min(offAxis,opposite)),1));
-        }
-    } else if(z>=.9999) {
+    if(z>=.9999) {
         // A softly sampled ivory keyline stays legible on a night wallpaper.
         if(options.x>.5 && style!=3) {
             int grow=clamp((int)round((.0033*size.z+.54)*size.w),1,12);
@@ -232,47 +242,47 @@ float4 ink(int2 p) {
             result=float4(1,.988,.98,1)*(front<.9999?1:saturate(coverage));
         }
     } else {
-    float4 raw=pigmentMap.Load(int3(p,0));
-    uint mat=(uint)round(raw.w*32);
-    float3 c=raw.rgb;
-    // A discontinuity in depth inks the front surface; avoid hatching steep,
-    // continuous slopes by testing the two opposing samples together.
-    float2 jump=nearZ.xz+nearZ.yw-2*z;
-    float delta=2300*max(jump.x,jump.y);
-    float contour=smoothstep(5,16,delta);
-    float3 purple=float3(.12,.075,.26);
-    if(mat==2) purple=float3(.50,.19,.24);
-    if(mat==4 || mat==5) purple=float3(.29,.12,.21);
-    float intensity=mat==1 || mat==10?.66:.80;
-    if (mat==6 || mat==7 || mat==8) intensity=0;
-    if (back>.9999) { intensity=.91; contour=1.; }
-    else if (mat==2 && front<z-.01) intensity=.2;
-    if(style==0) {
-        purple=lerp(purple,c*.43,.46);
-        intensity*=back>.9999?.84:.51;
-        // A four-way edge stencil alone thins out on a diagonal. Resolve
-        // diagonal neighbours near silhouettes to keep the outline even.
-        if (back>.9999 || mat==1 || mat==10) {
-            int d=max(1,(int)round(width*.707));
-            int2 a=int2(d,d),b=int2(d,-d);
-            float4 diagonal=float4(depthAt(p+a),depthAt(p-a),depthAt(p+b),depthAt(p-b));
-            float coverage=dot(step(.9999,diagonal),1)+dot(step(.9999,nearZ),1);
-            if (coverage>0.) {
-                contour=1.;
-                intensity=.765*smoothstep(0.,2.55,coverage);
+        float4 raw=pigmentMap.Load(int3(p,0));
+        uint mat=(uint)round(raw.w*32);
+        float3 c=raw.rgb;
+        // A discontinuity in depth inks the front surface; avoid hatching steep,
+        // continuous slopes by testing the two opposing samples together.
+        float2 jump=nearZ.xz+nearZ.yw-2*z;
+        float delta=2300*max(jump.x,jump.y);
+        float contour=smoothstep(5,16,delta);
+        float3 purple=float3(.12,.075,.26);
+        if(mat==2) purple=float3(.50,.19,.24);
+        if(mat==4 || mat==5) purple=float3(.29,.12,.21);
+        float intensity=mat==1 || mat==10?.66:.80;
+        if (mat==6 || mat==7 || mat==8) intensity=0;
+        if (back>.9999) { intensity=.91; contour=1.; }
+        else if (mat==2 && front<z-.01) intensity=.2;
+        if(style==0) {
+            purple=lerp(purple,c*.43,.46);
+            intensity*=back>.9999?.84:.51;
+            // A four-way edge stencil alone thins out on a diagonal. Resolve
+            // diagonal neighbours near silhouettes to keep the outline even.
+            if (back>.9999 || mat==1 || mat==10) {
+                int d=max(1,(int)round(width*.707));
+                int2 a=int2(d,d),b=int2(d,-d);
+                float4 diagonal=float4(depthAt(p+a),depthAt(p-a),depthAt(p+b),depthAt(p-b));
+                float coverage=dot(step(.9999,diagonal),1)+dot(step(.9999,nearZ),1);
+                if (coverage>0.) {
+                    contour=1.;
+                    intensity=.765*smoothstep(0.,2.55,coverage);
+                }
             }
+        } else if(style==1) {
+            purple=c*float3(.53,.48,.79);
+            intensity*=back>.9999?.44:.08;
+        } else if(style==2) {
+            intensity*=lerp(.69,1,smoothstep(80,174,size.z));
+        } else if(style==3) {
+            purple=mat==2?float3(.51,.21,.32):float3(.14,.106,.32);
+            intensity*=back>.9999?1.:.67;
         }
-    } else if(style==1) {
-        purple=c*float3(.53,.48,.79);
-        intensity*=back>.9999?.44:.08;
-    } else if(style==2) {
-        intensity*=lerp(.69,1,smoothstep(80,174,size.z));
-    } else if(style==3) {
-        purple=mat==2?float3(.51,.21,.32):float3(.14,.106,.32);
-        intensity*=back>.9999?1.:.67;
-    }
-    c=lerp(c,purple,contour*intensity);
-    result=float4(c,1);
+        c=lerp(c,purple,contour*intensity);
+        result=float4(c,1);
     }
     return result;
 }
@@ -295,43 +305,85 @@ void sparkle(inout float4 v,float2 p,float r,float phase) {
     over(v,c,spark(p,r)*phase);
     over(v,1,spark(p,r*.52)*phase);
 }
-float4 finish(float4 frag:SV_POSITION) : SV_Target {
-    int2 p=int2(frag.xy)*int(size.w);
+
+float4 finishCat(float4 frag:SV_POSITION) : SV_Target {
+    int ss=int(size.w);
+    int2 p=int2(frag.xy)*ss;
+    int radius=max(1,(int)round((.024*size.z+.18)*size.w));
+    int a=(int)round(.924*radius),b=(int)round(.383*radius);
     float4 c=0;
-    [loop] for(int j=0;j<int(size.w);j++) {
-        [loop] for(int i=0;i<int(size.w);i++) {
+    [loop] for(int j=0;j<ss;j++) {
+        [loop] for(int i=0;i<ss;i++) {
             int2 q=p+int2(i,j);
-            if(options.w==5) c+=decal(q);
-            else c+=ink(q);
+            float z=depthAt(q);
+            if(z<.9999) c+=float4(pigmentMap.Load(int3(q,0)).rgb,1);
+            else {
+                float4 offAxis=float4(depthAt(q+int2(a,b)),depthAt(q+int2(-a,b)),
+                                      depthAt(q+int2(b,-a)),depthAt(q+int2(-b,-a)));
+                float4 opposite=float4(depthAt(q-int2(a,b)),depthAt(q-int2(-a,b)),
+                                       depthAt(q-int2(b,-a)),depthAt(q-int2(-b,-a)));
+                c+=(float4)saturate(ringCoverage(q,radius)+dot(1-step(.9999,min(offAxis,opposite)),1));
+            }
         }
     }
     c/=size.w*size.w;
-    float2 uv=(frag.xy-float2(options.z,playback.z))/size.z;
-    float shadow=exp(-dot(uv*float2(6.,37.),uv*float2(6.,37.)))*.21*playback.w;
-    c+=float4(.20,.095,.43,1)*shadow*(1-c.a);
-    if(options.y<.5 || options.w==5) return c;
+    c=applyShadow(c,frag.xy);
+    if(options.y<.5) return c;
+    uint id=(uint)playback.x;
+    if(id>=7 && id<=9) {
+        float t=playback.y;
+        float2 hand=(frag.xy-feature.zw)*(820/size.z);
+        // A short pulse outside the paw leaves the solid silhouette intact.
+        float age=t*(id==9?.7:.6)-2./30.;
+        float k=saturate(age/.11);
+        float alpha=smoothstep(-.006,0.,age)*(1-smoothstep(.12,1.,k));
+        float side=id==7?-1:1;
+        float2 q=float2(hand.x*side,hand.y);
+        if(id==9) q.x=abs(q.x)-95;
+        float r=(id==8?116.:95.)+12*k;
+        float pulse=segment(q,float2(r,0),float2(r+21,0),6);
+        pulse=max(pulse,segment(float2(q.x,abs(q.y)),float2(.8,.6)*r,float2(.8,.6)*(r+16),6));
+        over(c,float3(1.,.82,.35),pulse*alpha*(1-c.a));
+    }
+    return c;
+}
+
+float4 finishWhale(float4 frag:SV_POSITION) : SV_Target {
+    int ss=int(size.w);
+    int2 p=int2(frag.xy)*ss;
+    int r=max(1,(int)round((.008*size.z+.5)*size.w));
+    int d=max(1,(int)round(r*.707));
+    float4 c=0;
+    [loop] for(int j=0;j<ss;j++) {
+        [loop] for(int i=0;i<ss;i++) {
+            c+=decal(p+int2(i,j),r,d);
+        }
+    }
+    c/=size.w*size.w;
+    return applyShadow(c,frag.xy);
+}
+
+float4 finishHuman(float4 frag:SV_POSITION) : SV_Target {
+    int ss=int(size.w);
+    int2 p=int2(frag.xy)*ss;
+    int style=(int)options.w;
+    float scale=style==0?.00145:style==1?.0008:style==2?.0020:.0045;
+    int width=clamp((int)round((scale*size.z+.225)*size.w),1,12);
+    float4 c=0;
+    [loop] for(int j=0;j<ss;j++) {
+        [loop] for(int i=0;i<ss;i++) {
+            c+=inkHuman(p+int2(i,j),style,width);
+        }
+    }
+    c/=size.w*size.w;
+    c=applyShadow(c,frag.xy);
+    if(options.y<.5) return c;
     uint id=(uint)playback.x;
     float t=playback.y;
     float wave=t*6.2831853;
     float2 face=(frag.xy-feature.xy)*(820/size.z);
     float2 hand=(frag.xy-feature.zw)*(820/size.z);
     float f=smoothstep(.06,.25,t)*(1-smoothstep(.64,.96,t));
-    if(options.w==4) {
-        if(id>=7 && id<=9) {
-            // A short pulse outside the paw leaves the solid silhouette intact.
-            float age=t*(id==9?.7:.6)-2./30.;
-            float k=saturate(age/.11);
-            float alpha=smoothstep(-.006,0.,age)*(1-smoothstep(.12,1.,k));
-            float side=id==7?-1:1;
-            float2 q=float2(hand.x*side,hand.y);
-            if(id==9) q.x=abs(q.x)-95;
-            float r=(id==8?116.:95.)+12*k;
-            float pulse=segment(q,float2(r,0),float2(r+21,0),6);
-            pulse=max(pulse,segment(float2(q.x,abs(q.y)),float2(.8,.6)*r,float2(.8,.6)*(r+16),6));
-            over(c,float3(1.,.82,.35),pulse*alpha*(1-c.a));
-        }
-        return c;
-    }
     if(id==7 || id==8 || id==9 || id==10 || id==13) {
         float side=(id==7?-1:1);
         if(id==10) f=1;

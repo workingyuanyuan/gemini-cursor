@@ -3,7 +3,7 @@
 #define ID_VERTEX 103
 #define ID_PIGMENT 104
 #define ID_CANVAS 105
-#define ID_FINISH 106
+#define ID_FINISH_HUMAN 106
 #define ID_CLICK 107
 #define ID_MEOW 108
 #define ID_SPIN 109
@@ -13,3 +13,7 @@
 #define ID_WHALE_REST 113
 #define ID_WHALE_TURN 114
 #define ID_BUBBLE 115
+#define ID_VERTEX_CAT 116
+#define ID_PIGMENT_CAT 117
+#define ID_FINISH_CAT 118
+#define ID_FINISH_WHALE 119
