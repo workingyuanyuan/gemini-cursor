@@ -22,6 +22,7 @@ struct DesktopServices {
     std::function<void(Clip)> cue;
     std::function<void()> changed; // preferences changed, redraw studio and save
     std::function<void()> onExit;
+    std::function<bool()> software; // optional: true when using WARP software rendering
 };
 
 // Run on main UI thread. Message loop, instance ownership and persistence live in main.cpp.
@@ -29,6 +30,7 @@ class Desktop {
 public:
     bool start(HINSTANCE instance, HICON icon, Preferences& prefs, DesktopServices services);
     void refresh(); // settings changed externally
+    void wake(); // wake from studio/hidden pause without saving settings
     void stop();
     HWND window() const; // for testing/shutdown; visible overlay HWND
 private:
